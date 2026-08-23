@@ -67,7 +67,7 @@ namespace System.IO.Filesystem.Ntfs
             All = Read | Write | Delete
         }
 
-        [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+        [LibraryImport("kernel32", EntryPoint = "CreateFileW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
         private static partial SafeFileHandle CreateFile(string lpFileName, FileAccess fileAccess, FileShare fileShare, IntPtr lpSecurityAttributes, FileMode fileMode, int dwFlagsAndAttributes, IntPtr hTemplateFile);
 
         [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
