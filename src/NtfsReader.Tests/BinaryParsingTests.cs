@@ -9,6 +9,29 @@ namespace NtfsReader.Tests;
 public sealed class BinaryParsingTests
 {
     [TestMethod]
+    [DataRow(0UL)]
+    [DataRow(12345UL)]
+    public void ContinuationExtentCannotOverwriteLogicalSize(ulong continuationSize)
+    {
+        ulong size = 0;
+        Reader.UpdateNonResidentSize(ref size, 0, 589631488UL);
+        Reader.UpdateNonResidentSize(ref size, 10, continuationSize);
+        Assert.AreEqual(589631488UL, size);
+    }
+
+    [TestMethod]
+    public void FirstExtentSetsLogicalSizeEvenWhenContinuationWasSeenBeforeIt()
+    {
+        ulong size = 0;
+        Reader.UpdateNonResidentSize(ref size, 10, 12345);
+        Assert.AreEqual(0UL, size);
+        Reader.UpdateNonResidentSize(ref size, 0, 32768);
+        Assert.AreEqual(32768UL, size);
+        Reader.UpdateNonResidentSize(ref size, 0, 0);
+        Assert.AreEqual(0UL, size);
+    }
+
+    [TestMethod]
     public void SparseRunUsesAZeroWidthOffsetWithoutReadingBeforeTheBuffer()
     {
         byte[] runLengthBytes = [0x60];

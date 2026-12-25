@@ -6,4 +6,4 @@ CI generates the image once on Ubuntu and passes the same image to both platform
 
 To run locally, use bash generate.sh with a new output directory on Linux with ntfs-3g installed, then set NTFSREADER_TEST_IMAGE to the generated volume.ntfs and run the test project. The image tests are skipped if the variable is unset, but CI always provides it.
 
-This baseline checks individual file lookups, file size, primary path, file type and stream size. Root enumeration and more complex NTFS layouts are separate regression cases to be added with their fixes.
+The fixture checks individual file lookups, file size, primary path, file type, stream size, root enumeration, the $MFT name and the physical cluster-zero extent of $Boot. Multi-record non-resident attributes and more complex NTFS layouts still require additional image fixtures.

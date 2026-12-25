@@ -210,7 +210,7 @@ namespace System.IO.Filesystem.Ntfs
         }
 
         /// <summary>
-        /// Get all nodes under the specified rootPath.
+        /// Get all nodes under the specified rootPath. The volume root itself is not included.
         /// </summary>
         /// <param name="rootPath">The rootPath must at least contains the drive and may include any number of subdirectories. Wildcards aren't supported.</param>
         public List<INode> GetNodes(string rootPath)
@@ -224,7 +224,7 @@ namespace System.IO.Filesystem.Ntfs
             {
                 foreach (var i in EnumerateSubtree(rootNodeIndex))
                 {
-                    if (_nodes[i].NameIndex != 0)
+                    if (i != ROOT_DIRECTORY && _nodes[i].NameIndex != 0)
                     {
                         nodes.Add(new NodeWrapper(this, i, _nodes[i]));
                     }

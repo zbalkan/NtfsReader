@@ -223,6 +223,11 @@ namespace System.IO.Filesystem.Ntfs
 
             nodeIndex = ROOT_DIRECTORY;
             var relativePath = normalizedPath[driveRoot.Length..].TrimStart('\\');
+            if (relativePath.IsEmpty)
+            {
+                return true;
+            }
+
             foreach (var segmentRange in relativePath.Split('\\'))
             {
                 var segment = relativePath[segmentRange];

@@ -531,7 +531,8 @@ namespace System.IO.Filesystem.Ntfs
         // entries. The dictionary grows with the actual number of distinct names.
         private readonly Dictionary<string, int>? _nameIndex = new(StringComparer.Ordinal);
 
-        private readonly List<string> _names = [];
+        // Index zero is reserved for absent names and unnamed data streams.
+        private readonly List<string> _names = [string.Empty];
         private readonly Node[] _nodes;
         private readonly RetrieveMode _retrieveMode;
         private byte[]? _bitmapData;
@@ -982,7 +983,7 @@ namespace System.IO.Filesystem.Ntfs
 
             if (attribute.AttributeType == AttributeType.AttributeData && streamNameIndex == 0)
             {
-                node.Size = nonResidentAttribute.DataSize;
+                UpdateNonResidentSize(ref node.Size, nonResidentAttribute.StartingVcn, nonResidentAttribute.DataSize);
             }
 
             if (streams == null || (!isMftNode && attribute.AttributeType != AttributeType.AttributeData))
@@ -994,12 +995,22 @@ namespace System.IO.Filesystem.Ntfs
                 streams,
                 attribute.AttributeType,
                 streamNameIndex,
-                nonResidentAttribute.DataSize
+                0
             );
+            UpdateNonResidentSize(ref stream.Size, nonResidentAttribute.StartingVcn, nonResidentAttribute.DataSize);
 
             if (isMftNode || (_retrieveMode & RetrieveMode.Fragments) == RetrieveMode.Fragments)
             {
                 ProcessFragments(stream, runData, nonResidentAttribute.StartingVcn);
+            }
+        }
+
+        // Only the first VCN extent declares the logical size of the whole attribute.
+        internal static void UpdateNonResidentSize(ref ulong size, ulong startingVcn, ulong dataSize)
+        {
+            if (startingVcn == 0)
+            {
+                size = dataSize;
             }
         }
 
@@ -1171,7 +1182,7 @@ namespace System.IO.Filesystem.Ntfs
                 try
                 {
                     vcn = checked(vcn + runLength);
-                    if (runOffset != 0)
+                    if (runOffsetSize != 0)
                     {
                         lcn = checked(lcn + runOffset);
                         if (lcn < 0)
@@ -1188,7 +1199,7 @@ namespace System.IO.Filesystem.Ntfs
                 }
 
                 stream.Fragments.Add(new Fragment(
-                    runOffset == 0 ? VIRTUAL_FRAGMENT : checked((ulong)lcn),
+                    runOffsetSize == 0 ? VIRTUAL_FRAGMENT : checked((ulong)lcn),
                     vcn
                 ));
             }
@@ -1463,13 +1474,14 @@ namespace System.IO.Filesystem.Ntfs
                     }
 
                     var runLength = ProcessRunLength(runData, header & 0x0F, ref index);
-                    var runOffset = ProcessRunOffset(runData, header >> 4, ref index);
+                    var runOffsetSize = header >> 4;
+                    var runOffset = ProcessRunOffset(runData, runOffsetSize, ref index);
                     var extentOffset = CheckedMultiply(vcn, bytesPerCluster, "The non-resident extent offset");
                     var extentLength = CheckedMultiply(runLength, bytesPerCluster, "The non-resident extent length");
                     var extentEnd = CheckedAdd(extentOffset, extentLength, "The non-resident extent end");
                     vcn = checked(vcn + runLength);
 
-                    if (runOffset != 0)
+                    if (runOffsetSize != 0)
                     {
                         try
                         {
@@ -1486,7 +1498,7 @@ namespace System.IO.Filesystem.Ntfs
                         }
                     }
 
-                    if (runOffset == 0 || offset >= extentEnd || requestedEnd <= extentOffset)
+                    if (runOffsetSize == 0 || offset >= extentEnd || requestedEnd <= extentOffset)
                     {
                         continue;
                     }

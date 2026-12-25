@@ -30,6 +30,52 @@ public sealed class NtfsImageTests
         AssertFile(reader, @"C:\nonresident.bin", 32768UL, mode);
     }
 
+    [TestMethod]
+    [DataRow(RetrieveMode.Minimal)]
+    [DataRow(RetrieveMode.All)]
+    public void RootQueriesIncludeKnownFilesAndMftButNotRootPseudoEntry(RetrieveMode mode)
+    {
+        using var reader = OpenImage(mode);
+        var root = reader.GetNodes(@"C:\");
+        var paths = root.Select(node => node.FullName).ToArray();
+        CollectionAssert.AreEqual(paths, reader.GetNodes("C:").Select(node => node.FullName).ToArray());
+        CollectionAssert.AreEqual(paths, reader.GetNodes("c:/").Select(node => node.FullName).ToArray());
+        CollectionAssert.Contains(paths, @"C:\resident.txt");
+        CollectionAssert.Contains(paths, @"C:\nonresident.bin");
+        Assert.IsFalse(root.Any(node => node.NodeIndex == 5));
+        var mft = root.Single(node => node.NodeIndex == 0);
+        Assert.AreEqual(@"C:\$MFT", mft.FullName);
+        Assert.AreEqual("$MFT", mft.Name);
+        Assert.AreEqual(0U, reader.GetNodes(@"C:\$MFT").Single().NodeIndex);
+        Assert.AreEqual(0, reader.GetNodes(@"D:\").Count);
+        Assert.AreEqual(0, reader.GetNodes(@"C:\missing").Count);
+    }
+
+    [TestMethod]
+    public void BootFileHasPhysicalClusterZero()
+    {
+        using var reader = OpenImage(RetrieveMode.All);
+        var boot = reader.GetNodes(@"C:\$Boot").Single();
+        Assert.IsNotNull(boot.Streams);
+        var stream = boot.Streams.Single(value => string.IsNullOrEmpty(value.Name));
+        Assert.IsNotNull(stream.Fragments);
+        Assert.IsTrue(stream.Fragments.Count > 0);
+        Assert.AreEqual(0UL, stream.Fragments[0].Lcn);
+        Assert.IsTrue(stream.Fragments[0].NextVcn > 0);
+    }
+
+    private static Reader OpenImage(RetrieveMode mode)
+    {
+        var path = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            Assert.Inconclusive("Set NTFSREADER_TEST_IMAGE to a generated fixture.");
+        }
+
+        Assert.IsNotNull(path);
+        return new Reader(new ImageVolumeReader(path), "C:", mode);
+    }
+
     private static void AssertFile(Reader reader, string path, ulong size, RetrieveMode mode)
     {
         var nodes = reader.GetNodes(path);
