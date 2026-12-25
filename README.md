@@ -50,6 +50,8 @@ dotnet test src/NtfsReader.slnx --configuration Release
 
 The test project targets Windows. Parser tests also run on Linux; tests that require the native Windows API run on Windows. The workflow builds and tests `master`, `fix/**`, `feat/**`, and `test/**` pushes without publishing packages.
 
+The workflow skips Markdown-only pushes and pull requests. Code, configuration and fixture-generator changes still run the complete Windows and Ubuntu test matrix. Full qualification can also be requested manually through GitHub Actions. Fixture images are generated once and shared across both platforms; each platform restores, builds and tests in a single job. On test failure, a TRX report is retained for diagnosis.
+
 ## Use the library
 
 Reference the library project from a compatible Windows-targeting application:
