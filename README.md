@@ -135,6 +135,8 @@ if (!reader.IsComplete)
 
 A tolerant scan omits a base record when its metadata or a referenced extension cannot be interpreted. Unresolvable directory ancestry and stale filename parent references also cause omission; all links of an affected file are omitted conservatively. When two records have the same name in one directory because a file was replaced during the scan, the record that was read first is omitted. I/O failures, MFT bootstrap or mapping failures, and a missing root directory remain fatal. `IsComplete` only indicates that no omissions were detected; it does not certify snapshot consistency or prove that every possible filesystem inconsistency was detected.
 
+The same constructors accept a `CancellationToken`. A cancelled scan throws `OperationCanceledException` and closes the volume.
+
 ### Read a VSS snapshot
 
 `NtfsReader` does not create, retain, or delete a VSS snapshot. After a VSS requester has created one, pass its `SnapshotDeviceObject` to the device-path constructor rather than creating the reader from `new DriveInfo(@"C:\")`. Microsoft documents this device object as the root for the shadow-copied volume; it has no trailing backslash. [10]

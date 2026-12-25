@@ -31,6 +31,7 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace System.IO.Filesystem.Ntfs
 {
@@ -87,17 +88,19 @@ namespace System.IO.Filesystem.Ntfs
         }
 
         /// <summary>Initializes a mounted volume scan with an explicit record error policy.</summary>
+        /// <exception cref="OperationCanceledException">The scan was cancelled.</exception>
         public NtfsReader(DriveInfo driveInfo, RetrieveMode retrieveMode,
-            VolumeReadConsistency consistency, ScanErrorMode scanErrorMode)
+            VolumeReadConsistency consistency, ScanErrorMode scanErrorMode, CancellationToken cancellationToken = default)
             : this(ResolveVolumeDevicePath(driveInfo), driveInfo?.Name ?? throw new ArgumentNullException(nameof(driveInfo)),
-                retrieveMode, consistency, scanErrorMode)
+                retrieveMode, consistency, scanErrorMode, cancellationToken)
         {
         }
 
         /// <summary>Initializes a device-path scan with an explicit record error policy.</summary>
+        /// <exception cref="OperationCanceledException">The scan was cancelled.</exception>
         public NtfsReader(string volumeDevicePath, string logicalDriveRoot, RetrieveMode retrieveMode,
-            VolumeReadConsistency consistency, ScanErrorMode scanErrorMode)
-            : this(OpenVolume(volumeDevicePath, logicalDriveRoot, consistency), logicalDriveRoot, retrieveMode, scanErrorMode)
+            VolumeReadConsistency consistency, ScanErrorMode scanErrorMode, CancellationToken cancellationToken = default)
+            : this(OpenVolume(volumeDevicePath, logicalDriveRoot, consistency), logicalDriveRoot, retrieveMode, scanErrorMode, cancellationToken)
         {
         }
 
@@ -108,7 +111,8 @@ namespace System.IO.Filesystem.Ntfs
         public bool IsComplete => _skipped.Count == 0;
 
         // The constructor owns the supplied source and closes it even when parsing fails.
-        internal NtfsReader(IVolumeReader volumeReader, string logicalDriveRoot, RetrieveMode retrieveMode, ScanErrorMode scanErrorMode = ScanErrorMode.Strict)
+        internal NtfsReader(IVolumeReader volumeReader, string logicalDriveRoot, RetrieveMode retrieveMode,
+            ScanErrorMode scanErrorMode = ScanErrorMode.Strict, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(volumeReader);
 
@@ -133,7 +137,7 @@ namespace System.IO.Filesystem.Ntfs
                 try
                 {
                     _diskInfo = InitializeDiskInfo();
-                    _nodes = ProcessMft();
+                    _nodes = ProcessMft(cancellationToken);
                 }
                 finally
                 {
@@ -144,6 +148,7 @@ namespace System.IO.Filesystem.Ntfs
             // Omitting a directory with an outdated name also invalidates its content.
             do
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 ValidateHierarchy();
             }
             while (!BuildHierarchyIndexes());

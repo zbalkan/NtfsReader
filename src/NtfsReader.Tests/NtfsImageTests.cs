@@ -213,6 +213,43 @@ public sealed class NtfsImageTests
     }
 
     [TestMethod]
+    [DataRow(ScanErrorMode.Strict)]
+    [DataRow(ScanErrorMode.Tolerant)]
+    public void ScanStopsWhenItIsCancelled(ScanErrorMode scanErrorMode)
+    {
+        var path = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            Assert.Inconclusive("Set NTFSREADER_TEST_IMAGE to a generated fixture.");
+        }
+
+        Assert.IsNotNull(path);
+        using var cancellation = new CancellationTokenSource();
+        var source = new CancellingReader(path, cancellation);
+
+        Assert.ThrowsExactly<OperationCanceledException>(() =>
+        {
+            using var reader = new Reader(source, "C:", RetrieveMode.All, scanErrorMode, cancellation.Token);
+        });
+        Assert.IsTrue(source.Disposed);
+    }
+
+    // Cancel the scan while it reads the volume.
+    private sealed class CancellingReader(string path, CancellationTokenSource cancellation) : IVolumeReader
+    {
+        private readonly ImageVolumeReader _source = new(path);
+        public bool Disposed => _source.Disposed;
+
+        public void ReadExactly(Span<byte> destination, ulong offset)
+        {
+            _source.ReadExactly(destination, offset);
+            cancellation.Cancel();
+        }
+
+        public void Dispose() => _source.Dispose();
+    }
+
+    [TestMethod]
     public void MftBitmapContainsAllocationBitsAndReturnsIndependentCopies()
     {
         using var reader = OpenImage(RetrieveMode.Minimal);
