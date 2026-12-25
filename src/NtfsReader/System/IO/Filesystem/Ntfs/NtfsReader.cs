@@ -574,25 +574,6 @@ namespace System.IO.Filesystem.Ntfs
 
         #endregion Helpers
 
-        #region File Reading Wrappers
-
-        private unsafe void ReadFile(byte* buffer, int len, ulong absolutePosition) => ReadFile(buffer, (ulong)len, absolutePosition);
-
-        private unsafe void ReadFile(byte* buffer, uint len, ulong absolutePosition) => ReadFile(buffer, (ulong)len, absolutePosition);
-
-        private unsafe void ReadFile(byte* buffer, ulong len, ulong absolutePosition)
-        {
-            if (buffer == null)
-            {
-                throw new ArgumentNullException(nameof(buffer));
-            }
-
-            var length = CheckedByteLength(len, "The raw-volume read length");
-            _volumeReader!.ReadExactly(new Span<byte>(buffer, length), absolutePosition);
-        }
-
-        #endregion File Reading Wrappers
-
         #region Ntfs Interpretor
 
         /// <summary>
@@ -705,13 +686,10 @@ namespace System.IO.Filesystem.Ntfs
         /// <summary>
         /// Gather basic disk information we need to interpret data
         /// </summary>
-        private unsafe DiskInfoWrapper InitializeDiskInfo()
+        private DiskInfoWrapper InitializeDiskInfo()
         {
             var volumeData = new byte[BootReadLength];
-            fixed (byte* ptr = volumeData)
-            {
-                ReadFile(ptr, volumeData.Length, 0);
-            }
+            _volumeReader!.ReadExactly(volumeData, 0);
 
             var bootSector = ReadStruct<BootSector>(volumeData, "The NTFS boot sector");
             if (bootSector.Signature != DEFAULT_NTFS_BOOT_SIGNATURE)
@@ -1113,7 +1091,7 @@ namespace System.IO.Filesystem.Ntfs
         /// <summary>
         /// Process the bitmap data that contains information on inode usage.
         /// </summary>
-        private unsafe byte[] ProcessBitmapData(List<Stream> streams)
+        private byte[] ProcessBitmapData(List<Stream> streams)
         {
             var bitmap = SearchStream(streams, AttributeType.AttributeBitmap) ??
                 throw new NtfsException("The MFT allocation bitmap is missing.");
@@ -1208,158 +1186,154 @@ namespace System.IO.Filesystem.Ntfs
         /// <summary>
         /// Begin the process of interpreting MFT data
         /// </summary>
-        private unsafe Node[] ProcessMft()
+        private Node[] ProcessMft()
         {
             // 64 KB was optimal for Windows XP; newer systems are happier with 256 KB.
             var recordLength = CheckedByteLength(_diskInfo.BytesPerMftRecord, "The MFT record size");
             var bufferSize = Math.Max((Environment.OSVersion.Version.Major >= 6 ? 256 : 64) * 1024, recordLength);
 
             var data = new byte[bufferSize];
-            fixed (byte* buffer = data)
+            // Read the $MFT record, which is always the first MFT record.
+            _volumeReader!.ReadExactly(
+                data.AsSpan(0, recordLength),
+                CheckedMultiply(_diskInfo.MftStartLcn, _diskInfo.BytesPerCluster, "The MFT byte offset")
+            );
+
+            var mftRecord = data.AsSpan(0, recordLength);
+            FixupRawMftdata(mftRecord);
+
+            var mftStreams = new List<Stream>();
+            if ((_retrieveMode & RetrieveMode.StandardInformations) == RetrieveMode.StandardInformations)
             {
-                // Read the $MFT record, which is always the first MFT record.
-                ReadFile(
-                    buffer,
-                    _diskInfo.BytesPerMftRecord,
-                    CheckedMultiply(_diskInfo.MftStartLcn, _diskInfo.BytesPerCluster, "The MFT byte offset")
+                _standardInformations = new NtfsTimestamps?[1];
+            }
+
+            if (!ProcessMftRecord(mftRecord, 0, out var mftNode, mftStreams, true, out var mftAttributeListReferences))
+            {
+                throw new NtfsException("Cannot interpret the $MFT record.");
+            }
+
+            var dataStream = SearchStream(mftStreams, AttributeType.AttributeData) ??
+                throw new NtfsException("The $MFT data stream is missing.");
+            ResolveAttributeListReferences(
+                ref mftNode,
+                0,
+                mftAttributeListReferences,
+                mftStreams,
+                true,
+                dataStream
+            );
+
+            _bitmapData = ProcessBitmapData(mftStreams);
+            var maxInode = checked((uint)_bitmapData.Length * 8);
+            var recordCount = dataStream.Size / _diskInfo.BytesPerMftRecord;
+            if (recordCount > uint.MaxValue)
+            {
+                throw new NtfsException("The MFT contains more records than this reader can index.");
+            }
+
+            if (maxInode > (uint)recordCount)
+            {
+                maxInode = (uint)recordCount;
+            }
+
+            if (maxInode == 0)
+            {
+                throw new NtfsException("The MFT does not contain its required first record.");
+            }
+
+            var nodes = new Node[maxInode];
+            nodes[0] = mftNode;
+
+            if ((_retrieveMode & RetrieveMode.StandardInformations) == RetrieveMode.StandardInformations)
+            {
+                var mftRecordInformation = _standardInformations![0];
+                _standardInformations = new NtfsTimestamps?[maxInode];
+                _standardInformations[0] = mftRecordInformation;
+            }
+
+            if ((_retrieveMode & RetrieveMode.Streams) == RetrieveMode.Streams)
+            {
+                _streams = new Stream[maxInode][];
+                _streams[0] = mftStreams.FindAll(stream => stream.Type == AttributeType.AttributeData).ToArray();
+            }
+
+            ulong blockStart = 0;
+            ulong blockEnd = 0;
+            var readCursor = new MftReadCursor();
+            var stopwatch = Stopwatch.StartNew();
+            ulong totalBytesRead = 0;
+
+            foreach (var nodeIndex in EnumerateOccupiedNodes(_bitmapData, maxInode))
+            {
+                if (nodeIndex == 0)
+                {
+                    continue;
+                }
+
+                if (nodeIndex >= blockEnd)
+                {
+                    blockStart = nodeIndex;
+                    blockEnd = Math.Min(recordCount, blockStart + (ulong)(bufferSize / recordLength));
+                    var chunkLength = CheckedByteLength(
+                        CheckedMultiply(blockEnd - blockStart, _diskInfo.BytesPerMftRecord, "The MFT chunk length"),
+                        "The MFT chunk length");
+                    ReadMftRange(_volumeReader!, dataStream.Fragments, dataStream.Size, _diskInfo.BytesPerCluster,
+                        data.AsSpan(0, chunkLength), CheckedMultiply(blockStart, _diskInfo.BytesPerMftRecord, "The MFT chunk offset"), ref readCursor);
+                    totalBytesRead = CheckedAdd(totalBytesRead, (ulong)chunkLength, "The total MFT bytes read");
+                }
+
+                var recordOffset = CheckedByteLength(
+                    CheckedMultiply(nodeIndex - blockStart, _diskInfo.BytesPerMftRecord, "The MFT record buffer offset"),
+                    "The MFT record buffer offset"
                 );
-
-                var mftRecord = data.AsSpan(0, recordLength);
-                FixupRawMftdata(mftRecord);
-
-                var mftStreams = new List<Stream>();
-                if ((_retrieveMode & RetrieveMode.StandardInformations) == RetrieveMode.StandardInformations)
+                var record = data.AsSpan(recordOffset, recordLength);
+                try
                 {
-                    _standardInformations = new NtfsTimestamps?[1];
-                }
+                    FixupRawMftdata(record);
 
-                if (!ProcessMftRecord(mftRecord, 0, out var mftNode, mftStreams, true, out var mftAttributeListReferences))
-                {
-                    throw new NtfsException("Cannot interpret the $MFT record.");
-                }
+                    List<Stream>? streams = null;
+                    if ((_retrieveMode & RetrieveMode.Streams) == RetrieveMode.Streams)
+                    {
+                        streams = [];
+                    }
 
-                var dataStream = SearchStream(mftStreams, AttributeType.AttributeData) ??
-                    throw new NtfsException("The $MFT data stream is missing.");
-                ResolveAttributeListReferences(
-                    ref mftNode,
-                    0,
-                    mftAttributeListReferences,
-                    mftStreams,
-                    true,
-                    dataStream
-                );
-
-                _bitmapData = ProcessBitmapData(mftStreams);
-                var maxInode = checked((uint)_bitmapData.Length * 8);
-                var recordCount = dataStream.Size / _diskInfo.BytesPerMftRecord;
-                if (recordCount > uint.MaxValue)
-                {
-                    throw new NtfsException("The MFT contains more records than this reader can index.");
-                }
-
-                if (maxInode > (uint)recordCount)
-                {
-                    maxInode = (uint)recordCount;
-                }
-
-                if (maxInode == 0)
-                {
-                    throw new NtfsException("The MFT does not contain its required first record.");
-                }
-
-                var nodes = new Node[maxInode];
-                nodes[0] = mftNode;
-
-                if ((_retrieveMode & RetrieveMode.StandardInformations) == RetrieveMode.StandardInformations)
-                {
-                    var mftRecordInformation = _standardInformations![0];
-                    _standardInformations = new NtfsTimestamps?[maxInode];
-                    _standardInformations[0] = mftRecordInformation;
-                }
-
-                if ((_retrieveMode & RetrieveMode.Streams) == RetrieveMode.Streams)
-                {
-                    _streams = new Stream[maxInode][];
-                    _streams[0] = mftStreams.FindAll(stream => stream.Type == AttributeType.AttributeData).ToArray();
-                }
-
-                ulong blockStart = 0;
-                ulong blockEnd = 0;
-                var readCursor = new MftReadCursor();
-                var stopwatch = Stopwatch.StartNew();
-                ulong totalBytesRead = 0;
-
-                foreach (var nodeIndex in EnumerateOccupiedNodes(_bitmapData, maxInode))
-                {
-                    if (nodeIndex == 0)
+                    if (!ProcessMftRecord(record, nodeIndex, out var newNode, streams, false, out var attributeListReferences))
                     {
                         continue;
                     }
 
-                    if (nodeIndex >= blockEnd)
-                    {
-                        blockStart = nodeIndex;
-                        blockEnd = Math.Min(recordCount, blockStart + (ulong)(bufferSize / recordLength));
-                        var chunkLength = CheckedByteLength(
-                            CheckedMultiply(blockEnd - blockStart, _diskInfo.BytesPerMftRecord, "The MFT chunk length"),
-                            "The MFT chunk length");
-                        ReadMftRange(_volumeReader!, dataStream.Fragments, dataStream.Size, _diskInfo.BytesPerCluster,
-                            data.AsSpan(0, chunkLength), CheckedMultiply(blockStart, _diskInfo.BytesPerMftRecord, "The MFT chunk offset"), ref readCursor);
-                        totalBytesRead = CheckedAdd(totalBytesRead, (ulong)chunkLength, "The total MFT bytes read");
-                    }
-
-                    var recordOffset = CheckedByteLength(
-                        CheckedMultiply(nodeIndex - blockStart, _diskInfo.BytesPerMftRecord, "The MFT record buffer offset"),
-                        "The MFT record buffer offset"
+                    ResolveAttributeListReferences(
+                        ref newNode,
+                        nodeIndex,
+                        attributeListReferences,
+                        streams,
+                        false,
+                        dataStream
                     );
-                    var record = data.AsSpan(recordOffset, recordLength);
-                    try
+                    nodes[nodeIndex] = newNode;
+                    if (streams != null)
                     {
-                        FixupRawMftdata(record);
-
-                        List<Stream>? streams = null;
-                        if ((_retrieveMode & RetrieveMode.Streams) == RetrieveMode.Streams)
-                        {
-                            streams = [];
-                        }
-
-                        if (!ProcessMftRecord(record, nodeIndex, out var newNode, streams, false, out var attributeListReferences))
-                        {
-                            continue;
-                        }
-
-                        ResolveAttributeListReferences(
-                            ref newNode,
-                            nodeIndex,
-                            attributeListReferences,
-                            streams,
-                            false,
-                            dataStream
-                        );
-                        nodes[nodeIndex] = newNode;
-                        if (streams != null)
-                        {
-                            _streams![nodeIndex] = streams.ToArray();
-                        }
-                    }
-                    catch (NtfsException exception) when (nodeIndex != ROOT_DIRECTORY && exception is not MftMappingException)
-                    {
-                        OmitRecord(nodes, nodeIndex, exception);
+                        _streams![nodeIndex] = streams.ToArray();
                     }
                 }
-
-                stopwatch.Stop();
-                if (stopwatch.Elapsed.TotalSeconds > 0)
+                catch (NtfsException exception) when (nodeIndex != ROOT_DIRECTORY && exception is not MftMappingException)
                 {
-                    Trace.WriteLine(
-                        $"{totalBytesRead / (1024d * 1024):F3} MB of volume metadata has been read in " +
-                        $"{stopwatch.Elapsed.TotalSeconds:F3} s at " +
-                        $"{totalBytesRead / (1024d * 1024) / stopwatch.Elapsed.TotalSeconds:F3} MB/s"
-                    );
+                    OmitRecord(nodes, nodeIndex, exception);
                 }
-
-                return nodes;
             }
+
+            stopwatch.Stop();
+            if (stopwatch.Elapsed.TotalSeconds > 0)
+            {
+                Trace.WriteLine(
+                    $"{totalBytesRead / (1024d * 1024):F3} MB of volume metadata has been read in " +
+                    $"{stopwatch.Elapsed.TotalSeconds:F3} s at " +
+                    $"{totalBytesRead / (1024d * 1024) / stopwatch.Elapsed.TotalSeconds:F3} MB/s"
+                );
+            }
+
+            return nodes;
         }
 
         // A base record has an entirely zero base reference. Record number zero alone
@@ -1428,7 +1402,7 @@ namespace System.IO.Filesystem.Ntfs
         /// <summary>
         /// Read non-resident data described by a validated data-run array. Sparse regions are retained as zero-filled bytes.
         /// </summary>
-        private unsafe byte[] ProcessNonResidentData(
+        private byte[] ProcessNonResidentData(
             ReadOnlySpan<byte> runData,
             ulong offset,
             ulong wantedLength)
@@ -1457,59 +1431,56 @@ namespace System.IO.Filesystem.Ntfs
             ulong vcn = 0;
             var sawTerminator = false;
 
-            fixed (byte* bufferPointer = buffer)
+            while (index < runData.Length)
             {
-                while (index < runData.Length)
+                var header = runData[index++];
+                if (header == 0)
                 {
-                    var header = runData[index++];
-                    if (header == 0)
-                    {
-                        sawTerminator = true;
-                        break;
-                    }
-
-                    var runLength = ProcessRunLength(runData, header & 0x0F, ref index);
-                    var runOffsetSize = header >> 4;
-                    var runOffset = ProcessRunOffset(runData, runOffsetSize, ref index);
-                    var extentOffset = CheckedMultiply(vcn, bytesPerCluster, "The non-resident extent offset");
-                    var extentLength = CheckedMultiply(runLength, bytesPerCluster, "The non-resident extent length");
-                    var extentEnd = CheckedAdd(extentOffset, extentLength, "The non-resident extent end");
-                    vcn = checked(vcn + runLength);
-
-                    if (runOffsetSize != 0)
-                    {
-                        try
-                        {
-                            lcn = checked(lcn + runOffset);
-                        }
-                        catch (OverflowException exception)
-                        {
-                            throw new NtfsException("A non-resident data run exceeds the supported address range.", exception);
-                        }
-
-                        if (lcn < 0)
-                        {
-                            throw new NtfsException("A non-resident data run resolves to a negative logical cluster number.");
-                        }
-                    }
-
-                    if (runOffsetSize == 0 || offset >= extentEnd || requestedEnd <= extentOffset)
-                    {
-                        continue;
-                    }
-
-                    var readStart = Math.Max(offset, extentOffset);
-                    var readEnd = Math.Min(requestedEnd, extentEnd);
-                    var length = readEnd - readStart;
-                    var logicalClusterOffset = CheckedMultiply(checked((ulong)lcn), bytesPerCluster, "The non-resident logical cluster offset");
-                    var physicalOffset = CheckedAdd(
-                        logicalClusterOffset,
-                        readStart - extentOffset,
-                        "The non-resident physical read offset"
-                    );
-                    var destinationOffset = CheckedByteLength(readStart - offset, "The non-resident buffer offset");
-                    ReadFile(bufferPointer + destinationOffset, length, physicalOffset);
+                    sawTerminator = true;
+                    break;
                 }
+
+                var runLength = ProcessRunLength(runData, header & 0x0F, ref index);
+                var runOffsetSize = header >> 4;
+                var runOffset = ProcessRunOffset(runData, runOffsetSize, ref index);
+                var extentOffset = CheckedMultiply(vcn, bytesPerCluster, "The non-resident extent offset");
+                var extentLength = CheckedMultiply(runLength, bytesPerCluster, "The non-resident extent length");
+                var extentEnd = CheckedAdd(extentOffset, extentLength, "The non-resident extent end");
+                vcn = checked(vcn + runLength);
+
+                if (runOffsetSize != 0)
+                {
+                    try
+                    {
+                        lcn = checked(lcn + runOffset);
+                    }
+                    catch (OverflowException exception)
+                    {
+                        throw new NtfsException("A non-resident data run exceeds the supported address range.", exception);
+                    }
+
+                    if (lcn < 0)
+                    {
+                        throw new NtfsException("A non-resident data run resolves to a negative logical cluster number.");
+                    }
+                }
+
+                if (runOffsetSize == 0 || offset >= extentEnd || requestedEnd <= extentOffset)
+                {
+                    continue;
+                }
+
+                var readStart = Math.Max(offset, extentOffset);
+                var readEnd = Math.Min(requestedEnd, extentEnd);
+                var length = readEnd - readStart;
+                var logicalClusterOffset = CheckedMultiply(checked((ulong)lcn), bytesPerCluster, "The non-resident logical cluster offset");
+                var physicalOffset = CheckedAdd(
+                    logicalClusterOffset,
+                    readStart - extentOffset,
+                    "The non-resident physical read offset"
+                );
+                var destinationOffset = CheckedByteLength(readStart - offset, "The non-resident buffer offset");
+                _volumeReader!.ReadExactly(buffer.AsSpan(destinationOffset, CheckedByteLength(length, "The raw-volume read length")), physicalOffset);
             }
 
             if (!sawTerminator)
