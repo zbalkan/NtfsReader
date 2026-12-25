@@ -285,6 +285,57 @@ public sealed class NtfsImageTests
         Assert.AreEqual(DateTimeKind.Utc, node.CreationTime.Kind);
     }
 
+    [TestMethod]
+    public void CompressedFileReportsLogicalSizeAndPhysicalFragments()
+    {
+        var baseline = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
+        if (string.IsNullOrWhiteSpace(baseline))
+        {
+            Assert.Inconclusive("Set NTFSREADER_TEST_IMAGE to a generated fixture.");
+        }
+
+        Assert.IsNotNull(baseline);
+        var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(baseline))!, "links", "volume.ntfs");
+        using var reader = new Reader(new ImageVolumeReader(path), "C:", RetrieveMode.All);
+        const string filePath = @"C:\Compressed\data.bin";
+        AssertFile(reader, filePath, 18UL * 65536, RetrieveMode.All);
+        var node = reader.GetNodes(filePath).Single();
+        Assert.IsTrue(node.Attributes.HasFlag(Attributes.Compressed));
+        var stream = node.Streams!.Single(value => string.IsNullOrEmpty(value.Name));
+        Assert.IsTrue(stream.FragmentCount > 0);
+        Assert.IsNotNull(stream.Fragments);
+        Assert.IsTrue(stream.Fragments.Any(fragment => fragment.Lcn != ulong.MaxValue));
+    }
+
+    [TestMethod]
+    public void TolerantScanReportsLinksWhoseDirectoryDisappeared()
+    {
+        var baseline = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
+        if (string.IsNullOrWhiteSpace(baseline))
+        {
+            Assert.Inconclusive("Set NTFSREADER_TEST_IMAGE to a generated fixture.");
+        }
+
+        Assert.IsNotNull(baseline);
+        var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(baseline))!, "links", "volume.ntfs");
+        using var original = new Reader(new ImageVolumeReader(path), "C:", RetrieveMode.All);
+        var directory = original.GetNodes(@"C:\Other").Single(node => node.Name == "Other");
+        var linkedFile = original.GetNodes(@"C:\a.txt").Single();
+        var offset = original.DiskInfo.MftStartLcn * original.DiskInfo.BytesPerCluster +
+            directory.NodeIndex * original.DiskInfo.BytesPerMftRecord;
+
+        using var reader = new Reader(new InactiveRecordReader(path, offset), "C:", RetrieveMode.All,
+            ScanErrorMode.Tolerant);
+        Assert.IsFalse(reader.IsComplete);
+        CollectionAssert.AreEquivalent(new[] { directory.NodeIndex, linkedFile.NodeIndex },
+            reader.Skipped.Select(issue => issue.NodeIndex).ToArray());
+        Assert.AreEqual(0, reader.GetNodes(@"C:\Other").Count);
+        Assert.AreEqual(0, reader.GetNodePaths(linkedFile.NodeIndex).Count);
+        Assert.AreEqual(0, reader.GetNodes(@"C:\a.txt").Count);
+        Assert.AreEqual(0, reader.GetNodes(@"C:\b.txt").Count);
+        AssertFile(reader, @"C:\resident.txt", 12UL, RetrieveMode.All);
+    }
+
     private static Reader OpenImage(RetrieveMode mode, ScanErrorMode scanErrorMode = ScanErrorMode.Strict)
     {
         var path = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");

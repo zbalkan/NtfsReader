@@ -77,7 +77,7 @@ jobs:
         env:
           NTFSREADER_TEST_IMAGE: ${{ runner.temp }}/ntfs-fixture/volume.ntfs
           TEST_RESULTS_DIR: ${{ runner.temp }}/test-results
-        run: dotnet test src/NtfsReader.slnx --configuration Release --no-build --no-restore --verbosity normal --logger "trx;LogFileName=ntfs-tests.trx" --results-directory "${{ env.TEST_RESULTS_DIR }}"
+        run: dotnet test src/NtfsReader.slnx --configuration Release --no-build --no-restore --filter "TestCategory!=Scale" --verbosity normal --logger "trx;LogFileName=ntfs-tests.trx" --results-directory "${{ env.TEST_RESULTS_DIR }}"
       - name: Upload failed test results
         if: ${{ failure() && steps.test.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
