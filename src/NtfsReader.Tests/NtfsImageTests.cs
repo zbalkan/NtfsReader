@@ -152,6 +152,66 @@ public sealed class NtfsImageTests
             tolerant.GetNodes(@"C:\").Select(node => node.FullName).ToArray());
     }
 
+    [TestMethod]
+    public void TolerantScanReportsRecordThatBecameInactive()
+    {
+        var path = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            Assert.Inconclusive("Set NTFSREADER_TEST_IMAGE to a generated fixture.");
+        }
+
+        Assert.IsNotNull(path);
+        using var baseline = OpenImage(RetrieveMode.All);
+        var target = baseline.GetNodes(@"C:\resident.txt").Single();
+        var offset = baseline.DiskInfo.MftStartLcn * baseline.DiskInfo.BytesPerCluster +
+            target.NodeIndex * baseline.DiskInfo.BytesPerMftRecord;
+
+        using var strictSource = new InactiveRecordReader(path, offset);
+        Assert.ThrowsExactly<NtfsException>(() =>
+        {
+            using var strict = new Reader(strictSource, "C:", RetrieveMode.All);
+        });
+        Assert.IsTrue(strictSource.RecordObserved);
+        Assert.IsTrue(strictSource.Disposed);
+
+        var tolerantSource = new InactiveRecordReader(path, offset);
+        using var tolerant = new Reader(tolerantSource, "C:", RetrieveMode.All, ScanErrorMode.Tolerant);
+        Assert.IsTrue(tolerantSource.RecordObserved);
+        Assert.IsTrue(tolerantSource.Disposed);
+        Assert.IsFalse(tolerant.IsComplete);
+        var issue = tolerant.Skipped.Single();
+        Assert.AreEqual(target.NodeIndex, issue.NodeIndex);
+        Assert.IsNull(issue.ExtensionRecordIndex);
+        Assert.AreEqual(0, tolerant.GetNodes(@"C:\resident.txt").Count);
+        Assert.AreEqual(0, tolerant.GetNodePaths(target.NodeIndex).Count);
+        AssertFile(tolerant, @"C:\nonresident.bin", 32768UL, RetrieveMode.All);
+    }
+
+    // Simulate an ordinary concurrent deletion between reading the bitmap and reading the
+    // file record. The fixture is never modified on disk.
+    private sealed class InactiveRecordReader(string path, ulong recordOffset) : IVolumeReader
+    {
+        private readonly ImageVolumeReader _source = new(path);
+        public bool RecordObserved { get; private set; }
+        public bool Disposed => _source.Disposed;
+
+        public void ReadExactly(Span<byte> destination, ulong offset)
+        {
+            _source.ReadExactly(destination, offset);
+            if (recordOffset >= offset && recordOffset - offset + 24 <= (ulong)destination.Length)
+            {
+                var index = checked((int)(recordOffset - offset));
+                Assert.AreEqual("FILE", System.Text.Encoding.ASCII.GetString(destination.Slice(index, 4)));
+                Assert.IsTrue((destination[index + 22] & 1) != 0);
+                destination[index + 22] &= 0xfe;
+                RecordObserved = true;
+            }
+        }
+
+        public void Dispose() => _source.Dispose();
+    }
+
     private static Reader OpenImage(RetrieveMode mode, ScanErrorMode scanErrorMode = ScanErrorMode.Strict)
     {
         var path = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");

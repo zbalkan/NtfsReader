@@ -64,7 +64,10 @@ namespace System.IO.Filesystem.Ntfs
                     states[current] = 1;
                     chain.Add(current);
                     var node = _nodes[current];
-                    if (!IsValidParent(node.ParentNodeIndex, node.ParentSequenceNumber))
+                    if (!IsValidParent(node.ParentNodeIndex, node.ParentSequenceNumber) ||
+                        (_fileNameLinks.TryGetValue(current, out var directoryLinks) &&
+                            directoryLinks.Exists(link => link.ParentNodeIndex != node.ParentNodeIndex ||
+                                !IsValidParent(link.ParentNodeIndex, link.ParentSequenceNumber))))
                     {
                         valid = false;
                         break;
@@ -86,7 +89,7 @@ namespace System.IO.Filesystem.Ntfs
             for (uint index = 0; index < _nodes.Length; index++)
             {
                 var node = _nodes[index];
-                if (index == ROOT_DIRECTORY || node.NameIndex == 0)
+                if (index == ROOT_DIRECTORY || node.NameIndex == 0 || (node.Attributes & Attributes.Directory) != 0)
                 {
                     continue;
                 }
