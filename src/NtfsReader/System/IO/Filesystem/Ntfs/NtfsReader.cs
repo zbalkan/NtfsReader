@@ -241,15 +241,16 @@ namespace System.IO.Filesystem.Ntfs
         /// <remarks>
         /// We keep this as small as possible to reduce footprint for large volume.
         /// </remarks>
-        private struct Node
+        internal struct Node
         {
             public Attributes Attributes;
             public int NameIndex;
             public uint ParentNodeIndex;
+            public byte NameType;
             public ulong Size;
         }
 
-        private readonly record struct FileNameLink(uint ParentNodeIndex, int NameIndex, byte NameType);
+        internal readonly record struct FileNameLink(uint ParentNodeIndex, int NameIndex, byte NameType);
 
         private readonly record struct StreamKey(AttributeType Type, int NameIndex);
 
@@ -363,7 +364,7 @@ namespace System.IO.Filesystem.Ntfs
 
             public Attributes Attributes => _node.Attributes;
 
-            public string FullName => _reader.GetNodeFullNameCore(NodeIndex);
+            public string FullName => _reader.GetLinkFullName(NodeIndex, _node.ParentNodeIndex, _node.NameIndex);
 
             public string? Name => _reader.GetNameFromIndex(_node.NameIndex);
             public uint NodeIndex { get; }
@@ -541,8 +542,9 @@ namespace System.IO.Filesystem.Ntfs
         private IVolumeReader? _volumeReader;
         private string?[] _fullPathCache = [];
         private uint[] _childOffsets = [];
-        private uint[] _children = [];
-        private Dictionary<ChildKey, uint> _childLookup = [];
+        private ChildEntry[] _children = [];
+        private Dictionary<ChildKey, ChildEntry> _childLookup = [];
+        private readonly Dictionary<ChildKey, ChildEntry> _caseVariants = new(ChildKeyComparer.Ordinal);
         private readonly Dictionary<uint, List<FileNameLink>> _fileNameLinks = [];
 
         #region Events
@@ -1052,40 +1054,61 @@ namespace System.IO.Filesystem.Ntfs
                 value[65]
             );
 
+            RegisterFileNameLink(ref node, nodeIndex, _fileNameLinks, link);
+        }
+
+        internal static void RegisterFileNameLink(ref Node node, uint nodeIndex,
+            Dictionary<uint, List<FileNameLink>> linksByNode, FileNameLink link)
+        {
             if (node.NameIndex == 0)
             {
                 node.ParentNodeIndex = link.ParentNodeIndex;
                 node.NameIndex = link.NameIndex;
+                node.NameType = link.NameType;
                 return;
             }
 
-            var canonicalLink = new FileNameLink(node.ParentNodeIndex, node.NameIndex, 0);
-            var links = _fileNameLinks.GetValueOrDefault(nodeIndex);
-            if (links == null)
+            var canonical = new FileNameLink(node.ParentNodeIndex, node.NameIndex, node.NameType);
+            if (!linksByNode.TryGetValue(nodeIndex, out var links))
             {
-                links = [canonicalLink];
-                _fileNameLinks.Add(nodeIndex, links);
+                links = [canonical];
+                linksByNode.Add(nodeIndex, links);
             }
 
-            var existingIndex = links.FindIndex(existing => existing.ParentNodeIndex == link.ParentNodeIndex);
-            if (existingIndex < 0)
+            var existing = links.FindIndex(value => value.ParentNodeIndex == link.ParentNodeIndex &&
+                value.NameIndex == link.NameIndex);
+            if (existing < 0)
             {
                 links.Add(link);
             }
-            else if (IsPreferredFileName(link.NameType, links[existingIndex].NameType))
+            else if (links[existing].NameType == 2 && link.NameType != 2)
             {
-                links[existingIndex] = link;
+                links[existing] = link;
             }
 
-            if (IsPreferredFileName(link.NameType, canonicalLink.NameType))
+            // Only DOS aliases are less preferred; POSIX names are genuine links too.
+            if (canonical.NameType == 2 && link.NameType != 2)
             {
                 node.ParentNodeIndex = link.ParentNodeIndex;
                 node.NameIndex = link.NameIndex;
+                node.NameType = link.NameType;
             }
         }
 
-        internal static bool IsPreferredFileName(byte candidateNameType, byte currentNameType) =>
-            (candidateNameType & 0x01) != 0 && (currentNameType & 0x01) == 0;
+        internal static void RemoveDosAliases(List<FileNameLink> links)
+        {
+            var parentsWithRealNames = new HashSet<uint>();
+            foreach (var link in links)
+            {
+                if (link.NameType != 2)
+                {
+                    parentsWithRealNames.Add(link.ParentNodeIndex);
+                }
+            }
+
+            // Preserve a DOS-only name when the record has no other link in that directory.
+            links.RemoveAll(link => link.NameType == 2 && parentsWithRealNames.Contains(link.ParentNodeIndex));
+        }
 
         private void ProcessStandardInformationAttribute(ref Node node, uint nodeIndex, ReadOnlySpan<byte> value)
         {

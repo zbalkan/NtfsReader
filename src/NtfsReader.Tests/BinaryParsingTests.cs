@@ -238,12 +238,25 @@ public sealed class BinaryParsingTests
     }
 
     [TestMethod]
-    [DataRow((byte)0x03, (byte)0x02, true)]
-    [DataRow((byte)0x01, (byte)0x02, true)]
-    [DataRow((byte)0x03, (byte)0x00, true)]
-    [DataRow((byte)0x02, (byte)0x01, false)]
-    [DataRow((byte)0x03, (byte)0x03, false)]
-    public void Win32CapableFilenameNamespaceIsPreferred(byte candidate, byte current, bool expected) => Assert.AreEqual(expected, Reader.IsPreferredFileName(candidate, current));
+    public void FilenameLinksKeepDistinctPosixAndWin32NamesAndRemoveOnlyDosAliases()
+    {
+        Reader.Node node = default;
+        Dictionary<uint, List<Reader.FileNameLink>> links = [];
+        Reader.RegisterFileNameLink(ref node, 42, links, new(5, 1, 2)); // DOS alias
+        Reader.RegisterFileNameLink(ref node, 42, links, new(5, 2, 0)); // POSIX name
+        Reader.RegisterFileNameLink(ref node, 42, links, new(5, 3, 1)); // Win32 hard link
+        Reader.RegisterFileNameLink(ref node, 42, links, new(7, 4, 3)); // Combined namespace
+        Reader.RegisterFileNameLink(ref node, 42, links, new(7, 4, 3)); // Duplicate attribute
+        Reader.RegisterFileNameLink(ref node, 42, links, new(8, 5, 2)); // DOS-only path
+        Reader.RemoveDosAliases(links[42]);
+
+        Assert.AreEqual(2, node.NameIndex);
+        Assert.AreEqual((byte)0, node.NameType);
+        CollectionAssert.AreEquivalent(new Reader.FileNameLink[]
+        {
+            new(5, 2, 0), new(5, 3, 1), new(7, 4, 3), new(8, 5, 2)
+        }, links[42].ToArray());
+    }
 
     [TestMethod]
     [DataRow(@"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy42", @"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy42")]

@@ -37,6 +37,7 @@ namespace System.IO.Filesystem.Ntfs
     public partial class NtfsReader
     {
         private readonly record struct ChildKey(uint ParentNodeIndex, string Name);
+        private readonly record struct ChildEntry(uint NodeIndex, uint ParentNodeIndex, int NameIndex);
 
         private readonly ref struct ChildPathKey(uint parentNodeIndex, ReadOnlySpan<char> name)
         {
@@ -44,27 +45,28 @@ namespace System.IO.Filesystem.Ntfs
             public ReadOnlySpan<char> Name { get; } = name;
         }
 
-        private sealed class ChildKeyComparer :
+        private sealed class ChildKeyComparer(StringComparison comparison) :
             IEqualityComparer<ChildKey>,
             IAlternateEqualityComparer<ChildPathKey, ChildKey>
         {
-            public static ChildKeyComparer Instance { get; } = new();
+            public static ChildKeyComparer Instance { get; } = new(StringComparison.OrdinalIgnoreCase);
+            public static ChildKeyComparer Ordinal { get; } = new(StringComparison.Ordinal);
 
             public bool Equals(ChildKey x, ChildKey y) =>
                 x.ParentNodeIndex == y.ParentNodeIndex &&
-                StringComparer.OrdinalIgnoreCase.Equals(x.Name, y.Name);
+                string.Equals(x.Name, y.Name, comparison);
 
             public int GetHashCode(ChildKey obj) =>
-                HashCode.Combine(obj.ParentNodeIndex, StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Name));
+                HashCode.Combine(obj.ParentNodeIndex, string.GetHashCode(obj.Name.AsSpan(), comparison));
 
             public bool Equals(ChildPathKey alternate, ChildKey other) =>
                 alternate.ParentNodeIndex == other.ParentNodeIndex &&
-                alternate.Name.Equals(other.Name.AsSpan(), StringComparison.OrdinalIgnoreCase);
+                alternate.Name.Equals(other.Name.AsSpan(), comparison);
 
             public int GetHashCode(ChildPathKey alternate) =>
                 HashCode.Combine(
                     alternate.ParentNodeIndex,
-                    string.GetHashCode(alternate.Name, StringComparison.OrdinalIgnoreCase)
+                    string.GetHashCode(alternate.Name, comparison)
                 );
 
             public ChildKey Create(ChildPathKey alternate) =>
@@ -166,26 +168,74 @@ namespace System.IO.Filesystem.Ntfs
             }
         }
 
+        private string GetLinkFullName(uint nodeIndex, uint parentIndex, int nameIndex)
+        {
+            var node = _nodes[nodeIndex];
+            if (node.ParentNodeIndex == parentIndex && node.NameIndex == nameIndex)
+            {
+                return GetNodeFullNameCore(nodeIndex);
+            }
+
+            var parentPath = parentIndex == ROOT_DIRECTORY ? _driveRoot : GetNodeFullNameCore(parentIndex);
+            return $"{parentPath}\\{GetNameFromIndex(nameIndex)}";
+        }
+
+        private IEnumerable<ChildEntry> EnumerateLinks()
+        {
+            for (uint nodeIndex = 0; nodeIndex < _nodes.Length; nodeIndex++)
+            {
+                if (_fileNameLinks.TryGetValue(nodeIndex, out var links))
+                {
+                    foreach (var link in links)
+                    {
+                        if (link.NameIndex != 0 && link.ParentNodeIndex < _nodes.Length && link.ParentNodeIndex != nodeIndex)
+                        {
+                            yield return new ChildEntry(nodeIndex, link.ParentNodeIndex, link.NameIndex);
+                        }
+                    }
+                }
+                else
+                {
+                    var node = _nodes[nodeIndex];
+                    if (node.NameIndex != 0 && node.ParentNodeIndex < _nodes.Length && node.ParentNodeIndex != nodeIndex)
+                    {
+                        yield return new ChildEntry(nodeIndex, node.ParentNodeIndex, node.NameIndex);
+                    }
+                }
+            }
+        }
+
         private void BuildHierarchyIndexes()
         {
             _fullPathCache = new string?[_nodes.Length];
-            var childCounts = new uint[_nodes.Length];
-            _childLookup = new Dictionary<ChildKey, uint>(ChildKeyComparer.Instance);
-
-            for (uint nodeIndex = 0; nodeIndex < _nodes.Length; nodeIndex++)
+            foreach (var links in _fileNameLinks.Values)
             {
-                ref readonly var node = ref _nodes[nodeIndex];
-                if (node.NameIndex == 0 || node.ParentNodeIndex >= _nodes.Length || node.ParentNodeIndex == nodeIndex)
+                RemoveDosAliases(links);
+            }
+
+            var childCounts = new uint[_nodes.Length];
+            _childLookup = new Dictionary<ChildKey, ChildEntry>(ChildKeyComparer.Instance);
+            foreach (var entry in EnumerateLinks())
+            {
+                childCounts[entry.ParentNodeIndex] = checked(childCounts[entry.ParentNodeIndex] + 1);
+                var key = new ChildKey(entry.ParentNodeIndex, GetNameFromIndex(entry.NameIndex)!);
+                if (_childLookup.TryAdd(key, entry))
                 {
                     continue;
                 }
 
-                childCounts[node.ParentNodeIndex] = checked(childCounts[node.ParentNodeIndex] + 1);
-                var key = new ChildKey(node.ParentNodeIndex, GetNameFromIndex(node.NameIndex)!);
-                if (!_childLookup.TryAdd(key, nodeIndex))
+                var first = _childLookup[key];
+                if (first.NameIndex != 0)
+                {
+                    var firstKey = new ChildKey(first.ParentNodeIndex, GetNameFromIndex(first.NameIndex)!);
+                    _caseVariants.Add(firstKey, first);
+                    _childLookup[key] = default; // Ambiguous case-insensitive lookup.
+                }
+
+                if (!_caseVariants.TryAdd(key, entry))
                 {
                     throw new InvalidDataException(
-                        $"The MFT contains duplicate child names for parent {node.ParentNodeIndex}: {key.Name}."
+                        $"The MFT contains duplicate child names for parent {entry.ParentNodeIndex}: {key.Name}."
                     );
                 }
             }
@@ -196,19 +246,15 @@ namespace System.IO.Filesystem.Ntfs
                 _childOffsets[i + 1] = checked(_childOffsets[i] + childCounts[i]);
             }
 
-            _children = new uint[_childOffsets[^1]];
+            _children = new ChildEntry[_childOffsets[^1]];
             var nextChild = (uint[])_childOffsets.Clone();
-            for (uint nodeIndex = 0; nodeIndex < _nodes.Length; nodeIndex++)
+            foreach (var entry in EnumerateLinks())
             {
-                var node = _nodes[nodeIndex];
-                if (node.NameIndex != 0 && node.ParentNodeIndex < _nodes.Length && node.ParentNodeIndex != nodeIndex)
-                {
-                    _children[nextChild[node.ParentNodeIndex]++] = nodeIndex;
-                }
+                _children[nextChild[entry.ParentNodeIndex]++] = entry;
             }
         }
 
-        private bool TryResolveRootPath(string rootPath, out uint nodeIndex)
+        private bool TryResolveRootPath(string rootPath, out ChildEntry entry)
         {
             var driveRoot = _driveRoot;
             var normalizedPath = rootPath.Contains('/')
@@ -217,11 +263,11 @@ namespace System.IO.Filesystem.Ntfs
             if (!normalizedPath.StartsWith(driveRoot, StringComparison.OrdinalIgnoreCase) ||
                 (normalizedPath.Length > driveRoot.Length && normalizedPath[driveRoot.Length] != '\\'))
             {
-                nodeIndex = 0;
+                entry = default;
                 return false;
             }
 
-            nodeIndex = ROOT_DIRECTORY;
+            entry = new ChildEntry(ROOT_DIRECTORY, ROOT_DIRECTORY, _nodes[ROOT_DIRECTORY].NameIndex);
             var relativePath = normalizedPath[driveRoot.Length..].TrimStart('\\');
             if (relativePath.IsEmpty)
             {
@@ -231,11 +277,13 @@ namespace System.IO.Filesystem.Ntfs
             foreach (var segmentRange in relativePath.Split('\\'))
             {
                 var segment = relativePath[segmentRange];
+                var key = new ChildPathKey(entry.NodeIndex, segment);
                 if (segment.IsEmpty ||
-                    !_childLookup.GetAlternateLookup<ChildPathKey>()
-                        .TryGetValue(new ChildPathKey(nodeIndex, segment), out nodeIndex))
+                    (!_caseVariants.GetAlternateLookup<ChildPathKey>().TryGetValue(key, out entry) &&
+                     (!_childLookup.GetAlternateLookup<ChildPathKey>().TryGetValue(key, out entry) ||
+                      entry.NameIndex == 0)))
                 {
-                    nodeIndex = 0;
+                    entry = default;
                     return false;
                 }
             }
@@ -243,14 +291,15 @@ namespace System.IO.Filesystem.Ntfs
             return true;
         }
 
-        private IEnumerable<uint> EnumerateSubtree(uint rootNodeIndex)
+        private IEnumerable<ChildEntry> EnumerateSubtree(ChildEntry rootEntry)
         {
-            var pending = new Stack<uint>();
-            pending.Push(rootNodeIndex);
+            var pending = new Stack<ChildEntry>();
+            pending.Push(rootEntry);
             while (pending.Count > 0)
             {
-                var nodeIndex = pending.Pop();
-                yield return nodeIndex;
+                var entry = pending.Pop();
+                yield return entry;
+                var nodeIndex = entry.NodeIndex;
 
                 for (var i = _childOffsets[nodeIndex + 1]; i > _childOffsets[nodeIndex]; i--)
                 {

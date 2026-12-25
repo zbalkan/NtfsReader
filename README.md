@@ -137,7 +137,7 @@ The reader performs its raw-volume reads while its constructor runs. Keep the VS
 
 ### Work with nodes and hard links
 
-Each `INode` exposes its full path, name, size, attributes, timestamps, streams (when requested), and MFT node indexes. When a node has hard links, `GetNodePaths` returns every path represented by its `$FILE_NAME` attributes:
+Each `INode` exposes its full path, name, size, attributes, timestamps, streams (when requested), and MFT node indexes. When a node has hard links, `GetNodePaths` returns its genuine paths, excluding DOS aliases when another name exists in the same directory. `GetNodes` returns one entry per matching link, with the correct name and parent and a shared `NodeIndex`; deduplicate by `NodeIndex` before aggregating logical file sizes. Queries prefer exact case, use case-insensitive matching for unique names, and return no matches for ambiguous case-insensitive names:
 
 ```csharp
 foreach (INode node in reader.GetNodes(@"C:\Data"))

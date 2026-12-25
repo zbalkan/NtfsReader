@@ -40,6 +40,8 @@ jobs:
         run: bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture/small-clusters" 512 512 32M
       - name: Generate large-cluster fixture
         run: bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture/large-clusters" 512 131072 128M
+      - name: Generate hierarchy and hard-link fixture
+        run: bash src/NtfsReader.Tests/Fixtures/generate-links.sh "$RUNNER_TEMP/ntfs-fixture/links"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ntfs-fixture

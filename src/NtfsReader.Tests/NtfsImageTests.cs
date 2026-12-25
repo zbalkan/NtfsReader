@@ -94,6 +94,52 @@ public sealed class NtfsImageTests
         AssertFile(reader, @"C:\nonresident.bin", 32768UL, RetrieveMode.All);
     }
 
+    [TestMethod]
+    [DataRow(RetrieveMode.Minimal)]
+    [DataRow(RetrieveMode.All)]
+    public void ListsHardLinksAndCaseVariantsFromRealImage(RetrieveMode mode)
+    {
+        var baseline = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
+        if (string.IsNullOrWhiteSpace(baseline))
+        {
+            Assert.Inconclusive("Set NTFSREADER_TEST_IMAGE to a generated fixture.");
+        }
+
+        Assert.IsNotNull(baseline);
+        var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(baseline))!, "links", "volume.ntfs");
+        using var reader = new Reader(new ImageVolumeReader(path), "C:", mode);
+        var a = reader.GetNodes(@"C:\a.txt").Single();
+        var b = reader.GetNodes(@"C:\b.txt").Single();
+        var c = reader.GetNodes(@"C:\Other\c.txt").Single();
+        Assert.AreEqual(a.NodeIndex, b.NodeIndex);
+        Assert.AreEqual(a.NodeIndex, c.NodeIndex);
+        Assert.AreEqual(a.ParentNodeIndex, b.ParentNodeIndex);
+        Assert.AreNotEqual(a.ParentNodeIndex, c.ParentNodeIndex);
+        Assert.AreEqual("b.txt", b.Name);
+        Assert.AreEqual("c.txt", c.Name);
+        Assert.AreEqual(9UL, a.Size);
+        Assert.AreEqual(a.Size, b.Size);
+        Assert.AreEqual(a.Size, c.Size);
+        string[] paths = [@"C:\a.txt", @"C:\b.txt", @"C:\Other\c.txt"];
+        CollectionAssert.AreEquivalent(paths, reader.GetNodePaths(a.NodeIndex).ToArray());
+        CollectionAssert.AreEquivalent(paths, reader.GetNodes(@"C:\")
+            .Where(node => node.NodeIndex == a.NodeIndex).Select(node => node.FullName).ToArray());
+        Assert.AreEqual(@"C:\Other\c.txt", reader.GetNodes(@"C:\Other")
+            .Single(node => node.NodeIndex == a.NodeIndex).FullName);
+        Assert.AreEqual(@"C:\b.txt", b.FullName);
+        Assert.AreEqual(@"C:\Other\c.txt", c.FullName);
+        Assert.AreEqual(@"C:\b.txt", reader.GetNodes(@"C:\B.TXT").Single().FullName);
+
+        var upper = reader.GetNodes(@"C:\README").Single();
+        var mixed = reader.GetNodes(@"C:\Readme").Single();
+        Assert.AreNotEqual(upper.NodeIndex, mixed.NodeIndex);
+        Assert.AreEqual(@"C:\README", upper.FullName);
+        Assert.AreEqual(@"C:\Readme", mixed.FullName);
+        Assert.AreEqual(5UL, upper.Size);
+        Assert.AreEqual(3UL, mixed.Size);
+        Assert.AreEqual(0, reader.GetNodes(@"C:\readme").Count);
+    }
+
     private static Reader OpenImage(RetrieveMode mode)
     {
         var path = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
