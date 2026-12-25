@@ -5,6 +5,7 @@ using Reader = System.IO.Filesystem.Ntfs.NtfsReader;
 namespace NtfsReader.Tests;
 
 [TestClass]
+[TestCategory("Integration")]
 public sealed class NtfsImageTests
 {
     [TestMethod]

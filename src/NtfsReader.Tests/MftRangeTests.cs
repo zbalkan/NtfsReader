@@ -5,6 +5,7 @@ using Reader = System.IO.Filesystem.Ntfs.NtfsReader;
 namespace NtfsReader.Tests;
 
 [TestClass]
+[TestCategory("Unit")]
 public sealed class MftRangeTests
 {
     [TestMethod]

@@ -4,6 +4,7 @@ using Reader = System.IO.Filesystem.Ntfs.NtfsReader;
 namespace NtfsReader.Tests;
 
 [TestClass]
+[TestCategory("Platform")]
 public sealed class WindowsInteropTests
 {
     [TestMethod]
