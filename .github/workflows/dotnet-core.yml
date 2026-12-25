@@ -10,7 +10,28 @@ permissions:
   contents: read
 
 jobs:
+  generate-fixture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install NTFS tools if absent
+        run: |
+          if ! command -v mkntfs >/dev/null || ! command -v ntfscp >/dev/null || ! command -v ntfsls >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ntfs-3g
+          fi
+      - name: Generate NTFS fixture
+        run: bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ntfs-fixture
+          path: ${{ runner.temp }}/ntfs-fixture/volume.ntfs
+          if-no-files-found: error
+
   build-and-test:
+    needs: generate-fixture
+    env:
+      NTFSREADER_TEST_IMAGE: ${{ runner.temp }}/ntfs-fixture/volume.ntfs
     strategy:
       fail-fast: false
       matrix:
@@ -18,6 +39,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ntfs-fixture
+          path: ${{ runner.temp }}/ntfs-fixture
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
