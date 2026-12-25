@@ -30,8 +30,6 @@ jobs:
 
   build-and-test:
     needs: generate-fixture
-    env:
-      NTFSREADER_TEST_IMAGE: ${{ runner.temp }}/ntfs-fixture/volume.ntfs
     strategy:
       fail-fast: false
       matrix:
@@ -51,4 +49,6 @@ jobs:
       - name: Build
         run: dotnet build src/NtfsReader.slnx --configuration Release --no-restore
       - name: Test
+        env:
+          NTFSREADER_TEST_IMAGE: ${{ runner.temp }}/ntfs-fixture/volume.ntfs
         run: dotnet test src/NtfsReader.slnx --configuration Release --no-build --no-restore --verbosity normal
