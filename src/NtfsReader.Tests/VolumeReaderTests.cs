@@ -1,0 +1,78 @@
+using System.IO.Filesystem.Ntfs;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Reader = System.IO.Filesystem.Ntfs.NtfsReader;
+
+namespace NtfsReader.Tests;
+
+[TestClass]
+public sealed class VolumeReaderTests
+{
+    [TestMethod]
+    public void FailedParsingDisposesVolumeSource()
+    {
+        var source = new TestVolumeReader();
+
+        Assert.ThrowsExactly<NtfsException>(() =>
+        {
+            using var reader = new Reader(source, "C:", RetrieveMode.Minimal);
+        });
+
+        Assert.AreEqual(1, source.ReadCount);
+        Assert.AreEqual(0UL, source.LastOffset);
+        Assert.AreEqual(512, source.LastLength);
+        Assert.IsTrue(source.Disposed);
+    }
+
+    [TestMethod]
+    public void IoFailureRemainsDistinctFromParsingFailure()
+    {
+        var failure = new IOException("Test read failure.");
+        var source = new TestVolumeReader(failure);
+
+        var actual = Assert.ThrowsExactly<IOException>(() =>
+        {
+            using var reader = new Reader(source, "C:", RetrieveMode.Minimal);
+        });
+
+        Assert.AreSame(failure, actual);
+        Assert.IsTrue(source.Disposed);
+    }
+
+    [TestMethod]
+    public void InvalidRootDisposesSourceWithoutReading()
+    {
+        var source = new TestVolumeReader();
+
+        Assert.ThrowsExactly<ArgumentException>(() =>
+        {
+            using var reader = new Reader(source, "", RetrieveMode.Minimal);
+        });
+
+        Assert.AreEqual(0, source.ReadCount);
+        Assert.IsTrue(source.Disposed);
+    }
+
+    private sealed class TestVolumeReader(IOException? failure = null) : IVolumeReader
+    {
+        public int ReadCount { get; private set; }
+        public ulong LastOffset { get; private set; }
+        public int LastLength { get; private set; }
+        public bool Disposed { get; private set; }
+
+        public void ReadExactly(Span<byte> destination, ulong offset)
+        {
+            ReadCount++;
+            LastOffset = offset;
+            LastLength = destination.Length;
+
+            if (failure is not null)
+            {
+                throw failure;
+            }
+
+            destination.Clear();
+        }
+
+        public void Dispose() => Disposed = true;
+    }
+}

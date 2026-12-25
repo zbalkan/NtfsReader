@@ -34,7 +34,6 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
-using Microsoft.Win32.SafeHandles;
 
 namespace System.IO.Filesystem.Ntfs
 {
@@ -539,7 +538,7 @@ namespace System.IO.Filesystem.Ntfs
         private readonly DiskInfoWrapper _diskInfo;
         private StandardInformation[]? _standardInformations;
         private Stream[][]? _streams;
-        private SafeFileHandle? _volumeHandle;
+        private IVolumeReader? _volumeReader;
         private string?[] _fullPathCache = [];
         private uint[] _childOffsets = [];
         private uint[] _children = [];
@@ -633,23 +632,8 @@ namespace System.IO.Filesystem.Ntfs
                 throw new ArgumentNullException(nameof(buffer));
             }
 
-            if (len > uint.MaxValue)
-            {
-                throw new NtfsException("A single raw-volume read cannot exceed UInt32.MaxValue bytes.");
-            }
-
-            var bytesToRead = checked((uint)len);
-            var overlapped = new NativeOverlapped(absolutePosition);
-
-            if (!ReadFile(_volumeHandle!, (IntPtr)buffer, bytesToRead, out var read, ref overlapped))
-            {
-                throw new NtfsException("Unable to read volume information");
-            }
-
-            if (read != bytesToRead)
-            {
-                throw new NtfsException("Unable to read the requested volume data.");
-            }
+            var length = CheckedByteLength(len, "The raw-volume read length");
+            _volumeReader!.ReadExactly(new Span<byte>(buffer, length), absolutePosition);
         }
 
         #endregion File Reading Wrappers

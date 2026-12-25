@@ -78,6 +78,65 @@ namespace System.IO.Filesystem.Ntfs
         [return: MarshalAs(UnmanagedType.Bool)]
         private static partial bool ReadFile(SafeFileHandle hFile, IntPtr lpBuffer, uint nNumberOfBytesToRead, out uint lpNumberOfBytesRead, ref NativeOverlapped lpOverlapped);
 
+        private static IVolumeReader OpenVolume(string volumeDevicePath, string logicalDriveRoot, VolumeReadConsistency consistency)
+        {
+            if (!Enum.IsDefined(consistency))
+            {
+                throw new ArgumentOutOfRangeException(nameof(consistency));
+            }
+
+            // Validate arguments before acquiring the handle.
+            _ = NormalizeLogicalDriveRoot(logicalDriveRoot);
+            var normalizedVolumeDevicePath = NormalizeVolumeDevicePath(volumeDevicePath);
+            var fileShare = consistency == VolumeReadConsistency.DenyConcurrentWrites
+                ? FileShare.Read
+                : FileShare.All;
+
+            var handle = CreateFile(normalizedVolumeDevicePath, FileAccess.Read, fileShare,
+                IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero);
+
+            if (handle.IsInvalid)
+            {
+                var error = Marshal.GetLastPInvokeError();
+                handle.Dispose();
+                throw new IOException(
+                    $"Unable to open volume device '{normalizedVolumeDevicePath}'. " +
+                    $"Make sure it exists and that the process has Administrator or backup privileges. Win32 error: {error}.",
+                    new System.ComponentModel.Win32Exception(error));
+            }
+
+            return new WindowsVolumeReader(handle);
+        }
+
+        private sealed class WindowsVolumeReader(SafeFileHandle handle) : IVolumeReader
+        {
+            public unsafe void ReadExactly(Span<byte> destination, ulong offset)
+            {
+                if (destination.IsEmpty)
+                {
+                    return;
+                }
+
+                var overlapped = new NativeOverlapped(offset);
+                fixed (byte* buffer = destination)
+                {
+                    if (!ReadFile(handle, (IntPtr)buffer, (uint)destination.Length, out var read, ref overlapped))
+                    {
+                        var error = Marshal.GetLastPInvokeError();
+                        throw new IOException($"Unable to read volume information. Win32 error: {error}.",
+                            new System.ComponentModel.Win32Exception(error));
+                    }
+
+                    if (read != (uint)destination.Length)
+                    {
+                        throw new EndOfStreamException($"Expected {destination.Length} volume bytes at offset {offset}, but read {read}.");
+                    }
+                }
+            }
+
+            public void Dispose() => handle.Dispose();
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         private struct NativeOverlapped
         {

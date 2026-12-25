@@ -84,51 +84,35 @@ namespace System.IO.Filesystem.Ntfs
             string logicalDriveRoot,
             RetrieveMode retrieveMode = RetrieveMode.StandardInformations,
             VolumeReadConsistency consistency = VolumeReadConsistency.BestEffort)
+            : this(OpenVolume(volumeDevicePath, logicalDriveRoot, consistency), logicalDriveRoot, retrieveMode)
         {
-            if (!Enum.IsDefined(consistency))
+        }
+
+        // The constructor owns the supplied source and closes it even when parsing fails.
+        internal NtfsReader(IVolumeReader volumeReader, string logicalDriveRoot, RetrieveMode retrieveMode)
+        {
+            ArgumentNullException.ThrowIfNull(volumeReader);
+
+            using (volumeReader)
             {
-                throw new ArgumentOutOfRangeException(nameof(consistency));
-            }
-
-            _driveRoot = NormalizeLogicalDriveRoot(logicalDriveRoot);
-            _retrieveMode = retrieveMode;
-
-            var normalizedVolumeDevicePath = NormalizeVolumeDevicePath(volumeDevicePath);
-            var fileShare = consistency == VolumeReadConsistency.DenyConcurrentWrites
-                ? FileShare.Read
-                : FileShare.All;
-
-            _volumeHandle =
-                CreateFile(
-                    normalizedVolumeDevicePath,
-                    FileAccess.Read,
-                    fileShare,
-                    IntPtr.Zero,
-                    FileMode.Open,
-                    0,
-                    IntPtr.Zero
-                    );
-
-            if (_volumeHandle?.IsInvalid != false)
-            {
-                throw new IOException(
-                    $"Unable to open volume device '{normalizedVolumeDevicePath}'. " +
-                    $"Make sure it exists and that the process has Administrator or backup privileges. " +
-                    $"Win32 error: {Marshal.GetLastPInvokeError()}."
-                );
-            }
-
-            using (_volumeHandle)
-            {
-                _diskInfo = InitializeDiskInfo();
-                _nodes = ProcessMft();
+                _driveRoot = NormalizeLogicalDriveRoot(logicalDriveRoot);
+                _retrieveMode = retrieveMode;
+                _volumeReader = volumeReader;
+                try
+                {
+                    _diskInfo = InitializeDiskInfo();
+                    _nodes = ProcessMft();
+                }
+                finally
+                {
+                    _volumeReader = null;
+                }
             }
 
             BuildHierarchyIndexes();
 
             // Cleanup state only used while reading the MFT. Do not force collection in the host process.
             _nameIndex = null;
-            _volumeHandle = null;
         }
 
         internal static unsafe string ResolveVolumeDevicePath(DriveInfo driveInfo)
@@ -273,8 +257,8 @@ namespace System.IO.Filesystem.Ntfs
 
         public void Dispose()
         {
-            _volumeHandle?.Dispose();
-            _volumeHandle = null;
+            _volumeReader?.Dispose();
+            _volumeReader = null;
         }
 
         #endregion IDisposable Members
