@@ -17,7 +17,7 @@ The original text at the end of this file describes a small `netstandard2.0`-ori
 | **Memory and traversal performance** | The fork reduces temporary allocations by using stack-backed spans for volume names, exact-length string creation for full paths, pooled traversal storage, cached drive roots, and span-based segment comparisons. [7] |
 | **Tests and continuous integration** | The repository includes an MSTest project with focused binary-parsing and compatibility coverage, plus a .NET 10 workflow for build and test on Linux and Windows, with no automatic package publication. [6] [8] |
 
-> **Compatibility note.** Applications consuming this fork must target Windows and be compatible with `net10.0-windows10.0.17763.0`; the `netstandard2.0` reference in the historical README is retained only as part of the original text.
+> **Compatibility note.** Applications consuming this fork must target Windows and be compatible with `net10.0-windows10.0.17763.0`; the `netstandard2.0` reference in the historical README is retained only as part of the original text. `IDiskInfo.SectorsPerCluster` is now a `uint` rather than a `byte` so it represents the decoded sector count for large clusters.
 
 ## Requirements
 

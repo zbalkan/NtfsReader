@@ -44,7 +44,7 @@ namespace System.IO.Filesystem.Ntfs
         uint ClustersPerMftRecord { get; }
         ulong Mft2StartLcn { get; }
         ulong MftStartLcn { get; }
-        byte SectorsPerCluster { get; }
+        uint SectorsPerCluster { get; }
         ulong TotalClusters { get; }
         ulong TotalSectors { get; }
     }

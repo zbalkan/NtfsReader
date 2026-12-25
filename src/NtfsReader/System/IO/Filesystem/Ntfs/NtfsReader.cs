@@ -159,7 +159,7 @@ namespace System.IO.Filesystem.Ntfs
         };
 
         [StructLayout(LayoutKind.Sequential, Pack = 1)]
-        private struct Fragment
+        internal struct Fragment
         {
             public ulong Lcn;                // Logical cluster number, location on disk.
             public ulong NextVcn;            // Virtual cluster number of next fragment.
@@ -261,10 +261,9 @@ namespace System.IO.Filesystem.Ntfs
             ushort AttributeNumber
         );
 
-        private struct MftReadCursor
+        internal struct MftReadCursor
         {
             public int FragmentIndex;
-            public ulong RealVcn;
             public ulong Vcn;
         }
 
@@ -301,7 +300,7 @@ namespace System.IO.Filesystem.Ntfs
             public uint ClustersPerMftRecord;
             public ulong Mft2StartLcn;
             public ulong MftStartLcn;
-            public byte SectorsPerCluster;
+            public uint SectorsPerCluster;
             public ulong TotalClusters;
             public ulong TotalSectors;
 
@@ -315,7 +314,7 @@ namespace System.IO.Filesystem.Ntfs
             uint IDiskInfo.ClustersPerMftRecord => ClustersPerMftRecord;
             ulong IDiskInfo.Mft2StartLcn => Mft2StartLcn;
             ulong IDiskInfo.MftStartLcn => MftStartLcn;
-            byte IDiskInfo.SectorsPerCluster => SectorsPerCluster;
+            uint IDiskInfo.SectorsPerCluster => SectorsPerCluster;
 
             ulong IDiskInfo.TotalClusters => TotalClusters;
             ulong IDiskInfo.TotalSectors => TotalSectors;
@@ -700,12 +699,13 @@ namespace System.IO.Filesystem.Ntfs
             return runOffset;
         }
 
+        private const int UpdateSequenceStride = 512;
+        private const int BootReadLength = 4096;
+
         /// <summary>
         /// Validate and apply the NTFS update sequence array before interpreting an MFT record.
         /// </summary>
-        private void FixupRawMftdata(Span<byte> buffer) => FixupRawMftdata(buffer, _diskInfo.BytesPerSector);
-
-        internal static void FixupRawMftdata(Span<byte> buffer, ushort bytesPerSector)
+        internal static void FixupRawMftdata(Span<byte> buffer)
         {
             var fileRecordHeader = ReadStruct<FileRecordHeader>(buffer, "The MFT record header");
             if (fileRecordHeader.RecordHeader.Type != RecordType.File)
@@ -713,17 +713,13 @@ namespace System.IO.Filesystem.Ntfs
                 return;
             }
 
-            if (bytesPerSector < sizeof(ushort) || bytesPerSector % sizeof(ushort) != 0)
-            {
-                throw new NtfsException("The NTFS bytes-per-sector value is invalid.");
-            }
-
-            if (buffer.Length % bytesPerSector != 0)
+            // The NTFS update sequence stride is independent of the volume's logical sector size.
+            if (buffer.Length % UpdateSequenceStride != 0)
             {
                 throw new NtfsException("The MFT record does not contain complete sectors.");
             }
 
-            var sectorCount = buffer.Length / bytesPerSector;
+            var sectorCount = buffer.Length / UpdateSequenceStride;
             var usaCount = fileRecordHeader.RecordHeader.UsaCount;
             if (usaCount != sectorCount + 1)
             {
@@ -736,7 +732,7 @@ namespace System.IO.Filesystem.Ntfs
 
             for (var sectorIndex = 1; sectorIndex <= sectorCount; sectorIndex++)
             {
-                var sectorTrailerOffset = checked((sectorIndex * bytesPerSector) - sizeof(ushort));
+                var sectorTrailerOffset = checked((sectorIndex * UpdateSequenceStride) - sizeof(ushort));
                 if (ReadUInt16LittleEndian(buffer, sectorTrailerOffset, "An MFT sector trailer") != updateSequenceNumber)
                 {
                     throw new NtfsException("USA fixup word is not equal to the Update Sequence Number, the MFT may be corrupt.");
@@ -756,7 +752,7 @@ namespace System.IO.Filesystem.Ntfs
         /// </summary>
         private unsafe DiskInfoWrapper InitializeDiskInfo()
         {
-            var volumeData = new byte[512];
+            var volumeData = new byte[BootReadLength];
             fixed (byte* ptr = volumeData)
             {
                 ReadFile(ptr, volumeData.Length, 0);
@@ -768,10 +764,8 @@ namespace System.IO.Filesystem.Ntfs
                 throw new NtfsException("This is not an NTFS disk.");
             }
 
-            if (bootSector.BytesPerSector < 512 ||
+            if (bootSector.BytesPerSector < 512 || bootSector.BytesPerSector > BootReadLength ||
                 !BitOperations.IsPow2(bootSector.BytesPerSector) ||
-                bootSector.SectorsPerCluster == 0 ||
-                !BitOperations.IsPow2(bootSector.SectorsPerCluster) ||
                 bootSector.TotalSectors == 0)
             {
                 throw new NtfsException("The NTFS boot sector contains invalid geometry.");
@@ -780,7 +774,7 @@ namespace System.IO.Filesystem.Ntfs
             var diskInfo = new DiskInfoWrapper
             {
                 BytesPerSector = bootSector.BytesPerSector,
-                SectorsPerCluster = bootSector.SectorsPerCluster,
+                SectorsPerCluster = DecodeSectorsPerCluster(bootSector.SectorsPerCluster),
                 TotalSectors = bootSector.TotalSectors,
                 MftStartLcn = bootSector.MftStartLcn,
                 Mft2StartLcn = bootSector.Mft2StartLcn,
@@ -794,18 +788,12 @@ namespace System.IO.Filesystem.Ntfs
                 "The bytes-per-cluster value"
             );
 
-            if (bootSector.ClustersPerMftRecord >= 128)
+            if (diskInfo.BytesPerCluster > 2 * 1024 * 1024)
             {
-                diskInfo.BytesPerMftRecord = 1UL << (256 - (byte)bootSector.ClustersPerMftRecord);
+                throw new NtfsException("The NTFS cluster size exceeds 2 MiB.");
             }
-            else
-            {
-                diskInfo.BytesPerMftRecord = CheckedMultiply(
-                    diskInfo.ClustersPerMftRecord,
-                    diskInfo.BytesPerCluster,
-                    "The bytes-per-MFT-record value"
-                );
-            }
+
+            diskInfo.BytesPerMftRecord = DecodeMftRecordSize((byte)bootSector.ClustersPerMftRecord, diskInfo.BytesPerCluster);
 
             if (diskInfo.BytesPerMftRecord < (ulong)Unsafe.SizeOf<FileRecordHeader>() ||
                 diskInfo.BytesPerMftRecord > MaximumMftRecordSize ||
@@ -821,6 +809,37 @@ namespace System.IO.Filesystem.Ntfs
             }
 
             return diskInfo;
+        }
+
+        internal static uint DecodeSectorsPerCluster(byte encoded)
+        {
+            if (encoded >= 0xF4)
+            {
+                return 1u << (256 - encoded);
+            }
+
+            if (encoded <= 128 && BitOperations.IsPow2(encoded))
+            {
+                return encoded;
+            }
+
+            throw new NtfsException("The NTFS sectors-per-cluster encoding is invalid.");
+        }
+
+        internal static ulong DecodeMftRecordSize(byte encoded, ulong bytesPerCluster)
+        {
+            if (encoded >= 128)
+            {
+                var exponent = 256 - encoded;
+                if (exponent > 20)
+                {
+                    throw new NtfsException("The NTFS MFT record size exponent is invalid.");
+                }
+
+                return 1UL << exponent;
+            }
+
+            return CheckedMultiply(encoded, bytesPerCluster, "The bytes-per-MFT-record value");
         }
 
         /// <summary>
@@ -1216,12 +1235,8 @@ namespace System.IO.Filesystem.Ntfs
         private unsafe Node[] ProcessMft()
         {
             // 64 KB was optimal for Windows XP; newer systems are happier with 256 KB.
-            var bufferSize = (Environment.OSVersion.Version.Major >= 6 ? 256u : 64u) * 1024;
             var recordLength = CheckedByteLength(_diskInfo.BytesPerMftRecord, "The MFT record size");
-            if (recordLength > bufferSize)
-            {
-                throw new NtfsException("The MFT record is larger than the scan buffer.");
-            }
+            var bufferSize = Math.Max((Environment.OSVersion.Version.Major >= 6 ? 256 : 64) * 1024, recordLength);
 
             var data = new byte[bufferSize];
             fixed (byte* buffer = data)
@@ -1307,23 +1322,14 @@ namespace System.IO.Filesystem.Ntfs
 
                     if (nodeIndex >= blockEnd)
                     {
-                        if (!ReadNextChunk(
-                                buffer,
-                                bufferSize,
-                                nodeIndex,
-                                dataStream,
-                                ref blockStart,
-                                ref blockEnd,
-                                ref readCursor))
-                        {
-                            break;
-                        }
-
-                        totalBytesRead = CheckedAdd(
-                            totalBytesRead,
+                        blockStart = nodeIndex;
+                        blockEnd = Math.Min(recordCount, blockStart + (ulong)(bufferSize / recordLength));
+                        var chunkLength = CheckedByteLength(
                             CheckedMultiply(blockEnd - blockStart, _diskInfo.BytesPerMftRecord, "The MFT chunk length"),
-                            "The total MFT bytes read"
-                        );
+                            "The MFT chunk length");
+                        ReadMftRange(_volumeReader!, dataStream.Fragments, dataStream.Size, _diskInfo.BytesPerCluster,
+                            data.AsSpan(0, chunkLength), CheckedMultiply(blockStart, _diskInfo.BytesPerMftRecord, "The MFT chunk offset"), ref readCursor);
+                        totalBytesRead = CheckedAdd(totalBytesRead, (ulong)chunkLength, "The total MFT bytes read");
                     }
 
                     var recordOffset = CheckedByteLength(
@@ -1526,80 +1532,58 @@ namespace System.IO.Filesystem.Ntfs
         }
 
         /// <summary>
-        /// Read the next contiguous block of information on disk
+        /// Read a logical byte range in the MFT, including ranges spanning physical fragments.
+        /// The cursor is retained for forward sequential reads; independent reads start at zero.
         /// </summary>
-        private unsafe bool ReadNextChunk(
-            byte* buffer,
-            uint bufferSize,
-            uint nodeIndex,
-            Stream dataStream,
-            ref ulong BlockStart,
-            ref ulong BlockEnd,
-            ref MftReadCursor cursor
-            )
+        internal static void ReadMftRange(
+            IVolumeReader source,
+            List<Fragment> fragments,
+            ulong streamSize,
+            ulong bytesPerCluster,
+            Span<byte> destination,
+            ulong offset,
+            ref MftReadCursor cursor)
         {
-            BlockStart = nodeIndex;
-            BlockEnd = BlockStart + (bufferSize / _diskInfo.BytesPerMftRecord);
-            if (BlockEnd > dataStream.Size * 8)
+            if (offset > streamSize || (ulong)destination.Length > streamSize - offset)
             {
-                BlockEnd = dataStream.Size * 8;
+                throw new NtfsException("The requested range exceeds the $MFT data stream.");
             }
 
-            ulong u1 = 0;
-
-            var fragmentCount = dataStream.Fragments.Count;
-            while (cursor.FragmentIndex < fragmentCount)
+            while (!destination.IsEmpty)
             {
-                var fragment = dataStream.Fragments[cursor.FragmentIndex];
-
-                /* Calculate Inode at the end of the fragment. */
-                u1 = (cursor.RealVcn + (fragment.Lcn == VIRTUAL_FRAGMENT ? 0 : fragment.NextVcn - cursor.Vcn)) *
-                    _diskInfo.BytesPerSector * _diskInfo.SectorsPerCluster / _diskInfo.BytesPerMftRecord;
-
-                if (u1 > nodeIndex)
+                if (cursor.FragmentIndex >= fragments.Count)
                 {
-                    break;
+                    throw new NtfsException("The $MFT fragments do not cover the requested byte range.");
                 }
 
-                while (cursor.FragmentIndex < fragmentCount && u1 <= nodeIndex)
+                var fragment = fragments[cursor.FragmentIndex];
+                if (fragment.NextVcn <= cursor.Vcn)
                 {
-                    fragment = dataStream.Fragments[cursor.FragmentIndex];
-                    if (fragment.Lcn != VIRTUAL_FRAGMENT)
-                    {
-                        cursor.RealVcn += fragment.NextVcn - cursor.Vcn;
-                    }
+                    throw new NtfsException("The $MFT data stream contains an invalid fragment range.");
+                }
 
+                var start = CheckedMultiply(cursor.Vcn, bytesPerCluster, "The $MFT fragment start");
+                var end = CheckedMultiply(fragment.NextVcn, bytesPerCluster, "The $MFT fragment end");
+                if (offset >= end)
+                {
                     cursor.Vcn = fragment.NextVcn;
                     cursor.FragmentIndex++;
-
-                    if (cursor.FragmentIndex >= fragmentCount)
-                    {
-                        break;
-                    }
-
-                    fragment = dataStream.Fragments[cursor.FragmentIndex];
-                    u1 = (cursor.RealVcn + (fragment.Lcn == VIRTUAL_FRAGMENT ? 0 : fragment.NextVcn - cursor.Vcn)) *
-                        _diskInfo.BytesPerSector * _diskInfo.SectorsPerCluster / _diskInfo.BytesPerMftRecord;
+                    continue;
                 }
+
+                if (offset < start || fragment.Lcn == VIRTUAL_FRAGMENT)
+                {
+                    throw new NtfsException("The requested $MFT range is not physically mapped.");
+                }
+
+                var count = CheckedByteLength(Math.Min((ulong)destination.Length, end - offset), "The MFT read length");
+                var physicalOffset = CheckedAdd(
+                    CheckedMultiply(fragment.Lcn, bytesPerCluster, "The $MFT fragment physical offset"),
+                    offset - start, "The $MFT read offset");
+                source.ReadExactly(destination[..count], physicalOffset);
+                destination = destination[count..];
+                offset += (ulong)count;
             }
-
-            if (cursor.FragmentIndex >= fragmentCount)
-            {
-                return false;
-            }
-
-            if (BlockEnd >= u1)
-            {
-                BlockEnd = u1;
-            }
-
-            var position =
-                ((dataStream.Fragments[cursor.FragmentIndex].Lcn - cursor.RealVcn) * _diskInfo.BytesPerSector *
-                    _diskInfo.SectorsPerCluster) + (BlockStart * _diskInfo.BytesPerMftRecord);
-
-            ReadFile(buffer, (BlockEnd - BlockStart) * _diskInfo.BytesPerMftRecord, position);
-
-            return true;
         }
 
         private static IEnumerable<uint> EnumerateOccupiedNodes(byte[] bitmap, uint maxInode)

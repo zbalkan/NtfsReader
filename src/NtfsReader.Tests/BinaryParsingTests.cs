@@ -144,7 +144,7 @@ public sealed class BinaryParsingTests
         BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(510), 0xA55A);
         BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(1022), 0xA55A);
 
-        Reader.FixupRawMftdata(record, 512);
+        Reader.FixupRawMftdata(record);
 
         Assert.AreEqual((ushort)0x1122, BinaryPrimitives.ReadUInt16LittleEndian(record.AsSpan(510)));
         Assert.AreEqual((ushort)0x3344, BinaryPrimitives.ReadUInt16LittleEndian(record.AsSpan(1022)));
@@ -155,7 +155,7 @@ public sealed class BinaryParsingTests
     {
         var record = CreateTwoSectorFileRecord(usaOffset: 1020, usaCount: 3);
 
-        Assert.ThrowsExactly<NtfsException>(() => Reader.FixupRawMftdata(record, 512));
+        Assert.ThrowsExactly<NtfsException>(() => Reader.FixupRawMftdata(record));
     }
 
     [TestMethod]
@@ -163,18 +163,53 @@ public sealed class BinaryParsingTests
     {
         var record = CreateTwoSectorFileRecord(usaOffset: 0x30, usaCount: 2);
 
-        Assert.ThrowsExactly<NtfsException>(() => Reader.FixupRawMftdata(record, 512));
+        Assert.ThrowsExactly<NtfsException>(() => Reader.FixupRawMftdata(record));
     }
 
     [TestMethod]
-    [DataRow((ushort)1)]
-    [DataRow((ushort)513)]
-    public void FixupRawMftdataRejectsInvalidSectorSizes(ushort bytesPerSector)
+    public void FixupUsesEight512ByteStridesInA4096ByteRecord()
     {
-        var record = CreateTwoSectorFileRecord(usaOffset: 0x30, usaCount: 3);
+        var record = new byte[4096];
+        BinaryPrimitives.WriteUInt32LittleEndian(record, 0x454C4946);
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(4), 0x30);
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(6), 9);
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(0x30), 0xA55A);
+        for (var index = 1; index <= 8; index++)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(0x30 + index * 2), (ushort)index);
+            BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(index * 512 - 2), 0xA55A);
+        }
 
-        Assert.ThrowsExactly<NtfsException>(() => Reader.FixupRawMftdata(record, bytesPerSector));
+        Reader.FixupRawMftdata(record);
+
+        for (var index = 1; index <= 8; index++)
+        {
+            Assert.AreEqual((ushort)index, BinaryPrimitives.ReadUInt16LittleEndian(record.AsSpan(index * 512 - 2)));
+        }
     }
+
+    [TestMethod]
+    [DataRow((byte)1, 1U)]
+    [DataRow((byte)128, 128U)]
+    [DataRow((byte)0xF8, 256U)]
+    [DataRow((byte)0xF4, 4096U)]
+    [DataRow((byte)0xFF, 2U)]
+    public void DecodesDirectAndExponentClusterCounts(byte encoded, uint expected) =>
+        Assert.AreEqual(expected, Reader.DecodeSectorsPerCluster(encoded));
+
+    [TestMethod]
+    [DataRow((byte)0)]
+    [DataRow((byte)3)]
+    [DataRow((byte)0xF3)]
+    public void RejectsUnsupportedClusterCountEncoding(byte encoded) =>
+        Assert.ThrowsExactly<NtfsException>(() => Reader.DecodeSectorsPerCluster(encoded));
+
+    [TestMethod]
+    [DataRow((byte)2, 512UL, 1024UL)]
+    [DataRow((byte)0xF6, 4096UL, 1024UL)]
+    [DataRow((byte)0xF4, 4096UL, 4096UL)]
+    public void DecodesMftRecordSize(byte encoded, ulong clusterSize, ulong expected) =>
+        Assert.AreEqual(expected, Reader.DecodeMftRecordSize(encoded, clusterSize));
 
     [TestMethod]
     public void FixupRawMftdataRejectsAMismatchedUpdateSequenceNumber()
@@ -186,7 +221,7 @@ public sealed class BinaryParsingTests
         BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(510), 0xA55A);
         BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(1022), 0xB55A);
 
-        Assert.ThrowsExactly<NtfsException>(() => Reader.FixupRawMftdata(record, 512));
+        Assert.ThrowsExactly<NtfsException>(() => Reader.FixupRawMftdata(record));
     }
 
     [TestMethod]
@@ -196,7 +231,7 @@ public sealed class BinaryParsingTests
         BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(0), 0x44414142); // BAAD
         var expected = (byte[])record.Clone();
 
-        Reader.FixupRawMftdata(record, 512);
+        Reader.FixupRawMftdata(record);
 
         Assert.AreSequenceEqual(expected, record);
     }

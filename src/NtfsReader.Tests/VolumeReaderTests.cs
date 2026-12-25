@@ -19,7 +19,7 @@ public sealed class VolumeReaderTests
 
         Assert.AreEqual(1, source.ReadCount);
         Assert.AreEqual(0UL, source.LastOffset);
-        Assert.AreEqual(512, source.LastLength);
+        Assert.AreEqual(4096, source.LastLength);
         Assert.IsTrue(source.Disposed);
     }
 

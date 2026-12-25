@@ -253,63 +253,14 @@ namespace System.IO.Filesystem.Ntfs
             }
         }
 
-        private unsafe byte[] ReadMftRecord(Stream mftDataStream, uint recordNumber)
+        private byte[] ReadMftRecord(Stream mftDataStream, uint recordNumber)
         {
             var recordLength = CheckedByteLength(_diskInfo.BytesPerMftRecord, "The MFT record size");
             var recordOffset = CheckedMultiply(recordNumber, _diskInfo.BytesPerMftRecord, "The MFT record offset");
-            if (recordOffset > mftDataStream.Size ||
-                _diskInfo.BytesPerMftRecord > mftDataStream.Size - recordOffset)
-            {
-                throw new NtfsException("An $ATTRIBUTE_LIST reference points outside the $MFT data stream.");
-            }
-
             var record = new byte[recordLength];
-            var requestedEnd = CheckedAdd(recordOffset, _diskInfo.BytesPerMftRecord, "The requested MFT record range");
-            var previousVcn = 0UL;
-            var bytesCopied = 0UL;
-
-            fixed (byte* recordPointer = record)
-            {
-                foreach (var fragment in mftDataStream.Fragments)
-                {
-                    if (fragment.NextVcn <= previousVcn)
-                    {
-                        throw new NtfsException("The $MFT data stream contains an invalid fragment range.");
-                    }
-
-                    var fragmentStart = CheckedMultiply(previousVcn, _diskInfo.BytesPerCluster, "The $MFT fragment start");
-                    var fragmentEnd = CheckedMultiply(fragment.NextVcn, _diskInfo.BytesPerCluster, "The $MFT fragment end");
-                    previousVcn = fragment.NextVcn;
-
-                    if (recordOffset >= fragmentEnd || requestedEnd <= fragmentStart)
-                    {
-                        continue;
-                    }
-
-                    if (fragment.Lcn == VIRTUAL_FRAGMENT)
-                    {
-                        throw new NtfsException("The $MFT data stream contains a sparse range.");
-                    }
-
-                    var readStart = Math.Max(recordOffset, fragmentStart);
-                    var readEnd = Math.Min(requestedEnd, fragmentEnd);
-                    var readLength = readEnd - readStart;
-                    var physicalOffset = CheckedAdd(
-                        CheckedMultiply(fragment.Lcn, _diskInfo.BytesPerCluster, "The $MFT fragment physical offset"),
-                        readStart - fragmentStart,
-                        "The $MFT record physical offset"
-                    );
-                    var destinationOffset = CheckedByteLength(readStart - recordOffset, "The $MFT record buffer offset");
-                    ReadFile(recordPointer + destinationOffset, readLength, physicalOffset);
-                    bytesCopied = CheckedAdd(bytesCopied, readLength, "The copied MFT record length");
-                }
-            }
-
-            if (bytesCopied != _diskInfo.BytesPerMftRecord)
-            {
-                throw new NtfsException("The $MFT data stream does not fully cover an $ATTRIBUTE_LIST reference.");
-            }
-
+            var cursor = new MftReadCursor();
+            ReadMftRange(_volumeReader!, mftDataStream.Fragments, mftDataStream.Size, _diskInfo.BytesPerCluster,
+                record, recordOffset, ref cursor);
             FixupRawMftdata(record);
             return record;
         }

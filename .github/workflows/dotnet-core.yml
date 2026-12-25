@@ -22,10 +22,15 @@ jobs:
           fi
       - name: Generate NTFS fixture
         run: bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture"
+      - name: Generate alternative geometry fixtures
+        run: |
+          bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture/4kn" 4096 4096 64M
+          bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture/small-clusters" 512 512 32M
+          bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture/large-clusters" 512 131072 128M
       - uses: actions/upload-artifact@v4
         with:
           name: ntfs-fixture
-          path: ${{ runner.temp }}/ntfs-fixture/volume.ntfs
+          path: ${{ runner.temp }}/ntfs-fixture/
           if-no-files-found: error
 
   build-and-test:

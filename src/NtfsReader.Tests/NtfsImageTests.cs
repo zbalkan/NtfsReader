@@ -64,6 +64,35 @@ public sealed class NtfsImageTests
         Assert.IsTrue(stream.Fragments[0].NextVcn > 0);
     }
 
+    [TestMethod]
+    [DataRow("4kn", (ushort)4096, 4096UL)]
+    [DataRow("small-clusters", (ushort)512, 512UL)]
+    [DataRow("large-clusters", (ushort)512, 131072UL)]
+    public void ReadsRealImagesWithAlternativeGeometry(string fixture, ushort sectorSize, ulong clusterSize)
+    {
+        var baseline = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
+        if (string.IsNullOrWhiteSpace(baseline))
+        {
+            Assert.Inconclusive("Set NTFSREADER_TEST_IMAGE to a generated fixture.");
+        }
+
+        Assert.IsNotNull(baseline);
+        var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(baseline))!, fixture, "volume.ntfs");
+        var source = new ImageVolumeReader(path, sectorSize);
+        using var reader = new Reader(source, "C:", RetrieveMode.All);
+        Assert.IsTrue(source.Disposed);
+        Assert.AreEqual(sectorSize, reader.DiskInfo.BytesPerSector);
+        Assert.AreEqual(clusterSize, reader.DiskInfo.BytesPerCluster);
+        Assert.AreEqual((uint)(clusterSize / sectorSize), reader.DiskInfo.SectorsPerCluster);
+        if (fixture == "small-clusters")
+        {
+            Assert.IsTrue(reader.DiskInfo.BytesPerMftRecord > clusterSize);
+        }
+
+        AssertFile(reader, @"C:\resident.txt", 12UL, RetrieveMode.All);
+        AssertFile(reader, @"C:\nonresident.bin", 32768UL, RetrieveMode.All);
+    }
+
     private static Reader OpenImage(RetrieveMode mode)
     {
         var path = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
@@ -94,7 +123,7 @@ public sealed class NtfsImageTests
         }
     }
 
-    private sealed class ImageVolumeReader(string path) : IVolumeReader
+    private sealed class ImageVolumeReader(string path, ushort sectorSize = 512) : IVolumeReader
     {
         private readonly FileStream _stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
 
@@ -102,6 +131,9 @@ public sealed class NtfsImageTests
 
         public void ReadExactly(Span<byte> destination, ulong offset)
         {
+            // Simulate the logical-sector alignment required by raw volume reads.
+            Assert.AreEqual(0UL, offset % sectorSize, "Volume read offset is not sector aligned.");
+            Assert.AreEqual(0, destination.Length % sectorSize, "Volume read length is not sector aligned.");
             _stream.Position = checked((long)offset);
             _stream.ReadExactly(destination);
         }
