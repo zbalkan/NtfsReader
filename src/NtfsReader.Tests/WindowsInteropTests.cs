@@ -1,3 +1,4 @@
+using System.IO.Filesystem.Ntfs;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Reader = System.IO.Filesystem.Ntfs.NtfsReader;
 
@@ -23,5 +24,23 @@ public sealed class WindowsInteropTests
         const string prefix = @"\\?\Volume";
         StringAssert.StartsWith(path, prefix);
         Assert.IsTrue(Guid.TryParseExact(path[prefix.Length..], "B", out _), path);
+    }
+    [TestMethod]
+    public void CanOpenMountedNtfsVolumeUsingDocumentedReadAndShareMode()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Requires the Windows volume management API.");
+        }
+
+        var root = Path.GetPathRoot(Environment.SystemDirectory);
+        Assert.IsNotNull(root);
+        var drive = new DriveInfo(root);
+        Assert.AreEqual("NTFS", drive.DriveFormat);
+        using var source = Reader.OpenVolume(Reader.ResolveVolumeDevicePath(drive), root,
+            VolumeReadConsistency.BestEffort);
+        var boot = new byte[4096];
+        source.ReadExactly(boot, 0);
+        CollectionAssert.AreEqual("NTFS    "u8.ToArray(), boot.AsSpan(3, 8).ToArray());
     }
 }

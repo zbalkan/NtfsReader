@@ -212,25 +212,6 @@ namespace System.IO.Filesystem.Ntfs
             public ushort Flags;               // 0x0001 = Indexed
         };
 
-        [StructLayout(LayoutKind.Sequential, Pack = 1)]
-        private struct VolumeData
-        {
-            public ulong VolumeSerialNumber;
-            public ulong NumberSectors;
-            public ulong TotalClusters;
-            public ulong FreeClusters;
-            public ulong TotalReserved;
-            public uint BytesPerSector;
-            public uint BytesPerCluster;
-            public uint BytesPerFileRecordSegment;
-            public uint ClustersPerFileRecordSegment;
-            public ulong MftValidDataLength;
-            public ulong MftStartLcn;
-            public ulong Mft2StartLcn;
-            public ulong MftZoneStart;
-            public ulong MftZoneEnd;
-        }
-
         #endregion Ntfs Structures
 
         #region Private Classes
@@ -254,8 +235,6 @@ namespace System.IO.Filesystem.Ntfs
 
         internal readonly record struct FileNameLink(uint ParentNodeIndex, int NameIndex, byte NameType, ushort ParentSequenceNumber = 0);
 
-        private readonly record struct StreamKey(AttributeType Type, int NameIndex);
-
         private readonly record struct AttributeListReference(
             AttributeType Type,
             ulong LowestVcn,
@@ -268,27 +247,6 @@ namespace System.IO.Filesystem.Ntfs
         {
             public int FragmentIndex;
             public ulong Vcn;
-        }
-
-        /// <summary>
-        /// Contains extra information not required for basic purposes.
-        /// </summary>
-        private struct StandardInformation
-        {
-            public ulong CreationTime;
-            public ulong LastAccessTime;
-            public ulong LastChangeTime;
-
-            public StandardInformation(
-                ulong creationTime,
-                ulong lastAccessTime,
-                ulong lastChangeTime
-                )
-            {
-                CreationTime = creationTime;
-                LastAccessTime = lastAccessTime;
-                LastChangeTime = lastChangeTime;
-            }
         }
 
         /// <summary>
@@ -406,38 +364,23 @@ namespace System.IO.Filesystem.Ntfs
 
             #region INode Members
 
-            public DateTime CreationTime {
-                get {
-                    if (_reader._standardInformations == null)
-                    {
-                        throw new NotSupportedException("The StandardInformation haven't been retrieved. Make sure to use the proper RetrieveMode.");
-                    }
+            public NtfsTimestamps? RawTimestamps => _reader._standardInformations?[NodeIndex];
 
-                    return DateTime.FromFileTimeUtc((long)_reader._standardInformations[NodeIndex].CreationTime);
+            private NtfsTimestamps RequireTimestamps()
+            {
+                if (_reader._standardInformations == null)
+                {
+                    throw new NotSupportedException("Standard information was not retrieved. Use the appropriate RetrieveMode.");
                 }
+
+                return RawTimestamps ?? throw new InvalidOperationException("The node has no standard-information timestamps.");
             }
 
-            public DateTime LastAccessTime {
-                get {
-                    if (_reader._standardInformations == null)
-                    {
-                        throw new NotSupportedException("The StandardInformation haven't been retrieved. Make sure to use the proper RetrieveMode.");
-                    }
-
-                    return DateTime.FromFileTimeUtc((long)_reader._standardInformations[NodeIndex].LastAccessTime);
-                }
-            }
-
-            public DateTime LastChangeTime {
-                get {
-                    if (_reader._standardInformations == null)
-                    {
-                        throw new NotSupportedException("The StandardInformation haven't been retrieved. Make sure to use the proper RetrieveMode.");
-                    }
-
-                    return DateTime.FromFileTimeUtc((long)_reader._standardInformations[NodeIndex].LastChangeTime);
-                }
-            }
+            // Preserve legacy DateTime semantics, including an out-of-range exception rather
+            // than silently substituting a timestamp that was never present on disk.
+            public DateTime CreationTime => DateTime.FromFileTimeUtc(unchecked((long)RequireTimestamps().CreationTime));
+            public DateTime LastAccessTime => DateTime.FromFileTimeUtc(unchecked((long)RequireTimestamps().LastAccessTime));
+            public DateTime LastChangeTime => DateTime.FromFileTimeUtc(unchecked((long)RequireTimestamps().LastWriteTime));
 
             #endregion INode Members
         }
@@ -458,6 +401,8 @@ namespace System.IO.Filesystem.Ntfs
             }
 
             public List<Fragment> Fragments => _fragments ??= new List<Fragment>(5);
+            public IReadOnlyList<Fragment>? RetainedFragments => _fragments;
+            public byte[]? ResidentData;
         }
 
         /// <summary>
@@ -479,8 +424,12 @@ namespace System.IO.Filesystem.Ntfs
 
             #region IStream Members
 
-            public int FragmentCount =>
-                _reader._streams![_parentNode.NodeIndex][_streamIndex].Fragments.Count;
+            private IReadOnlyList<Fragment>? RetainedFragments =>
+                (_reader._retrieveMode & RetrieveMode.Fragments) != 0
+                    ? _reader._streams![_parentNode.NodeIndex][_streamIndex].RetainedFragments
+                    : null;
+
+            public int FragmentCount => RetainedFragments?.Count ?? 0;
 
             public IList<IFragment>? Fragments {
                 get {
@@ -489,8 +438,7 @@ namespace System.IO.Filesystem.Ntfs
                         return _fragmentView;
                     }
 
-                    IList<Fragment> fragments =
-                        _reader._streams![_parentNode.NodeIndex][_streamIndex].Fragments;
+                    var fragments = RetainedFragments;
 
                     if (fragments == null || fragments.Count == 0)
                     {
@@ -541,7 +489,7 @@ namespace System.IO.Filesystem.Ntfs
         private readonly List<ScanIssue> _skipped = [];
         private byte[]? _bitmapData;
         private readonly DiskInfoWrapper _diskInfo;
-        private StandardInformation[]? _standardInformations;
+        private NtfsTimestamps?[]? _standardInformations;
         private Stream[][]? _streams;
         private IVolumeReader? _volumeReader;
         private string?[] _fullPathCache = [];
@@ -553,12 +501,13 @@ namespace System.IO.Filesystem.Ntfs
 
         #region Events
 
-        /// <summary>
-        /// Raised once the bitmap data has been read.
-        /// </summary>
-        public event EventHandler? BitmapDataAvailable;
-
-        private void OnBitmapDataAvailable() => BitmapDataAvailable?.Invoke(this, EventArgs.Empty);
+        /// <summary>Compatibility event. Scanning finishes in the constructor, before any subscription is possible.</summary>
+        [Obsolete("The scan finishes during construction. Read MftBitmap after construction instead.")]
+        public event EventHandler? BitmapDataAvailable
+        {
+            add { }
+            remove { }
+        }
 
         #endregion Events
 
@@ -965,6 +914,11 @@ namespace System.IO.Filesystem.Ntfs
                     ProcessStandardInformationAttribute(ref node, nodeIndex, value);
                     break;
 
+                case AttributeType.AttributeBitmap when isMftNode && streams != null:
+                    GetOrCreateStream(streams, attribute.AttributeType, streamNameIndex, residentAttribute.ValueLength)
+                        .ResidentData = value.ToArray();
+                    break;
+
                 case AttributeType.AttributeData:
                     if (streamNameIndex == 0)
                     {
@@ -1124,10 +1078,11 @@ namespace System.IO.Filesystem.Ntfs
 
             if ((_retrieveMode & RetrieveMode.StandardInformations) == RetrieveMode.StandardInformations)
             {
-                _standardInformations![nodeIndex] = new StandardInformation(
+                _standardInformations![nodeIndex] = new NtfsTimestamps(
                     ReadUInt64LittleEndian(value, 0, "The $STANDARD_INFORMATION creation time"),
-                    ReadUInt64LittleEndian(value, 24, "The $STANDARD_INFORMATION last access time"),
-                    ReadUInt64LittleEndian(value, 8, "The $STANDARD_INFORMATION last change time")
+                    ReadUInt64LittleEndian(value, 8, "The $STANDARD_INFORMATION last write time"),
+                    ReadUInt64LittleEndian(value, 16, "The $STANDARD_INFORMATION MFT change time"),
+                    ReadUInt64LittleEndian(value, 24, "The $STANDARD_INFORMATION last access time")
                 );
             }
         }
@@ -1160,45 +1115,36 @@ namespace System.IO.Filesystem.Ntfs
         /// </summary>
         private unsafe byte[] ProcessBitmapData(List<Stream> streams)
         {
-            ulong Vcn = 0;
-            ulong MaxMftBitmapBytes = 0;
-
-            var bitmapStream = SearchStream(streams, AttributeType.AttributeBitmap) ?? throw new NtfsException("No Bitmap Data");
-            foreach (var fragment in bitmapStream.Fragments)
+            var bitmap = SearchStream(streams, AttributeType.AttributeBitmap) ??
+                throw new NtfsException("The MFT allocation bitmap is missing.");
+            if (bitmap.ResidentData != null)
             {
-                if (fragment.Lcn != VIRTUAL_FRAGMENT)
-                {
-                    MaxMftBitmapBytes += (fragment.NextVcn - Vcn) * _diskInfo.BytesPerSector * _diskInfo.SectorsPerCluster;
-                }
-
-                Vcn = fragment.NextVcn;
+                return bitmap.ResidentData;
             }
 
-            var bitmapData = new byte[MaxMftBitmapBytes];
-
-            fixed (byte* bitmapDataPtr = bitmapData)
+            var logicalLength = CheckedByteLength(bitmap.Size, "The MFT bitmap length");
+            var fragments = bitmap.Fragments;
+            if (fragments.Count == 0)
             {
-                Vcn = 0;
-                ulong RealVcn = 0;
-
-                foreach (var fragment in bitmapStream.Fragments)
-                {
-                    if (fragment.Lcn != VIRTUAL_FRAGMENT)
-                    {
-                        ReadFile(
-                            bitmapDataPtr + (RealVcn * _diskInfo.BytesPerSector * _diskInfo.SectorsPerCluster),
-                            (fragment.NextVcn - Vcn) * _diskInfo.BytesPerSector * _diskInfo.SectorsPerCluster,
-                            fragment.Lcn * _diskInfo.BytesPerSector * _diskInfo.SectorsPerCluster
-                            );
-
-                        RealVcn = RealVcn + fragment.NextVcn - Vcn;
-                    }
-
-                    Vcn = fragment.NextVcn;
-                }
+                throw new NtfsException("The MFT allocation bitmap has no fragments.");
             }
 
-            return bitmapData;
+            // Raw device reads must be sector-aligned. Read the allocated clusters, then
+            // expose only the logical bitmap bytes, excluding allocation padding.
+            var allocatedLength = CheckedByteLength(
+                CheckedMultiply(fragments[^1].NextVcn, _diskInfo.BytesPerCluster, "The MFT bitmap allocation"),
+                "The MFT bitmap allocation");
+            if (logicalLength > allocatedLength)
+            {
+                throw new NtfsException("The MFT bitmap exceeds its allocation.");
+            }
+
+            var data = new byte[allocatedLength];
+            var cursor = new MftReadCursor();
+            ReadMftRange(_volumeReader!, fragments, (ulong)allocatedLength, _diskInfo.BytesPerCluster,
+                data, 0, ref cursor);
+            Array.Resize(ref data, logicalLength);
+            return data;
         }
 
         /// <summary>
@@ -1284,7 +1230,7 @@ namespace System.IO.Filesystem.Ntfs
                 var mftStreams = new List<Stream>();
                 if ((_retrieveMode & RetrieveMode.StandardInformations) == RetrieveMode.StandardInformations)
                 {
-                    _standardInformations = new StandardInformation[1];
+                    _standardInformations = new NtfsTimestamps?[1];
                 }
 
                 if (!ProcessMftRecord(mftRecord, 0, out var mftNode, mftStreams, true, out var mftAttributeListReferences))
@@ -1304,7 +1250,6 @@ namespace System.IO.Filesystem.Ntfs
                 );
 
                 _bitmapData = ProcessBitmapData(mftStreams);
-                OnBitmapDataAvailable();
                 var maxInode = checked((uint)_bitmapData.Length * 8);
                 var recordCount = dataStream.Size / _diskInfo.BytesPerMftRecord;
                 if (recordCount > uint.MaxValue)
@@ -1328,13 +1273,14 @@ namespace System.IO.Filesystem.Ntfs
                 if ((_retrieveMode & RetrieveMode.StandardInformations) == RetrieveMode.StandardInformations)
                 {
                     var mftRecordInformation = _standardInformations![0];
-                    _standardInformations = new StandardInformation[maxInode];
+                    _standardInformations = new NtfsTimestamps?[maxInode];
                     _standardInformations[0] = mftRecordInformation;
                 }
 
                 if ((_retrieveMode & RetrieveMode.Streams) == RetrieveMode.Streams)
                 {
                     _streams = new Stream[maxInode][];
+                    _streams[0] = mftStreams.FindAll(stream => stream.Type == AttributeType.AttributeData).ToArray();
                 }
 
                 ulong blockStart = 0;

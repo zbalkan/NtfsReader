@@ -54,7 +54,7 @@ namespace System.IO.Filesystem.Ntfs
         Streams = 1 << 1,
 
         /// <summary>
-        /// Retrieve file's fragments information.
+        /// Retrieve file's fragments information. Implies Streams.
         /// </summary>
         Fragments = 1 << 2,
 

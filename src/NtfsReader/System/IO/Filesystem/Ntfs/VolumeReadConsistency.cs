@@ -14,9 +14,8 @@ namespace System.IO.Filesystem.Ntfs
         BestEffort = 0,
 
         /// <summary>
-        /// Permit only concurrent readers after the handle is opened. This may fail if a writer
-        /// already holds an incompatible handle and still does not replace a VSS snapshot for
-        /// forensic or backup-grade point-in-time consistency.
+        /// Legacy unsupported mode. Windows requires write sharing for volume handles.
+        /// A VSS snapshot is the supported approach for point-in-time consistency.
         /// </summary>
         DenyConcurrentWrites = 1,
     }

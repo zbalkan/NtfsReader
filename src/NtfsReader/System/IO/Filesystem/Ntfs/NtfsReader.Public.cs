@@ -45,8 +45,6 @@ namespace System.IO.Filesystem.Ntfs
     /// <remarks>Admnistrator rights are required in order to use this method.</remarks>
     public partial class NtfsReader
     {
-        private static readonly char[] trimChars = ['\\'];
-
         /// <summary>
         /// Initializes the reader from a mounted live volume.
         /// </summary>
@@ -123,7 +121,14 @@ namespace System.IO.Filesystem.Ntfs
 
                 _scanErrorMode = scanErrorMode;
                 _driveRoot = NormalizeLogicalDriveRoot(logicalDriveRoot);
-                _retrieveMode = retrieveMode;
+                if ((retrieveMode & ~RetrieveMode.All) != 0)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(retrieveMode));
+                }
+
+                _retrieveMode = (retrieveMode & RetrieveMode.Fragments) != 0
+                    ? retrieveMode | RetrieveMode.Streams
+                    : retrieveMode;
                 _volumeReader = volumeReader;
                 try
                 {
@@ -204,7 +209,12 @@ namespace System.IO.Filesystem.Ntfs
 
         public IDiskInfo DiskInfo => _diskInfo;
 
-        public byte[]? VolumeBitmap => _bitmapData;
+        /// <summary>Returns a copy of the MFT record-allocation bitmap, not the volume cluster bitmap.</summary>
+        public byte[] MftBitmap => (byte[])_bitmapData!.Clone();
+
+        /// <summary>Compatibility alias for <see cref="MftBitmap"/>.</summary>
+        [Obsolete("VolumeBitmap contains MFT record allocation, not volume cluster allocation. Use MftBitmap.")]
+        public byte[]? VolumeBitmap => MftBitmap;
 
         /// <summary>
         /// Gets every path recorded for an MFT node, including hard-link paths represented by

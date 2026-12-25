@@ -212,6 +212,79 @@ public sealed class NtfsImageTests
         public void Dispose() => _source.Dispose();
     }
 
+    [TestMethod]
+    public void MftBitmapContainsAllocationBitsAndReturnsIndependentCopies()
+    {
+        using var reader = OpenImage(RetrieveMode.Minimal);
+        var bitmap = reader.MftBitmap;
+        Assert.IsTrue(bitmap.Length > 0);
+        foreach (var node in reader.GetNodes(@"C:\"))
+        {
+            Assert.IsTrue((bitmap[node.NodeIndex / 8] & (1 << (int)(node.NodeIndex % 8))) != 0,
+                $"Record {node.NodeIndex} should be allocated.");
+        }
+
+        Assert.IsTrue((bitmap[0] & 1) != 0);
+        bitmap[0] = 0;
+        Assert.IsTrue((reader.MftBitmap[0] & 1) != 0);
+#pragma warning disable CS0618 // Verify the compatibility alias.
+        CollectionAssert.AreEqual(reader.MftBitmap, reader.VolumeBitmap);
+#pragma warning restore CS0618
+        Assert.IsTrue(reader.MftBitmap.Length < (int)reader.DiskInfo.BytesPerCluster,
+            "The small baseline image should expose logical bitmap bytes, not allocation padding.");
+    }
+
+    [TestMethod]
+    [DataRow(RetrieveMode.Fragments, true)]
+    [DataRow(RetrieveMode.Streams, false)]
+    [DataRow(RetrieveMode.All, true)]
+    public void FragmentModeImpliesStreamsAndMftDataIsAvailable(RetrieveMode mode, bool fragmentsRequested)
+    {
+        using var reader = OpenImage(mode);
+        foreach (var path in new[] { @"C:\nonresident.bin", @"C:\$MFT" })
+        {
+            var node = reader.GetNodes(path).Single();
+            Assert.IsNotNull(node.Streams);
+            var stream = node.Streams.Single(value => string.IsNullOrEmpty(value.Name));
+            Assert.AreEqual(node.Size, stream.Size);
+            if (fragmentsRequested)
+            {
+                Assert.IsNotNull(stream.Fragments);
+                Assert.IsTrue(stream.FragmentCount > 0);
+                Assert.AreEqual(stream.Fragments.Count, stream.FragmentCount);
+            }
+            else
+            {
+                Assert.IsNull(stream.Fragments);
+                Assert.AreEqual(0, stream.FragmentCount);
+            }
+        }
+
+        var resident = reader.GetNodes(@"C:\resident.txt").Single();
+        Assert.IsNotNull(resident.Streams);
+        Assert.AreEqual(0, resident.Streams.Single().FragmentCount);
+        Assert.IsNull(resident.Streams.Single().Fragments);
+    }
+
+    [TestMethod]
+    public void ExposesRawStandardInformationTimestampsOnlyWhenRetrieved()
+    {
+        using var minimal = OpenImage(RetrieveMode.Minimal);
+        var minimalNode = minimal.GetNodes(@"C:\resident.txt").Single();
+        Assert.IsNull(minimalNode.RawTimestamps);
+        Assert.ThrowsExactly<NotSupportedException>(() => _ = minimalNode.CreationTime);
+
+        using var full = OpenImage(RetrieveMode.StandardInformations);
+        var node = full.GetNodes(@"C:\resident.txt").Single();
+        Assert.IsTrue(node.RawTimestamps.HasValue);
+        var raw = node.RawTimestamps.Value;
+        Assert.AreEqual(node.CreationTime, raw.CreationTimeUtc);
+        Assert.AreEqual(node.LastAccessTime, raw.LastAccessTimeUtc);
+        Assert.AreEqual(node.LastChangeTime, raw.LastWriteTimeUtc);
+        Assert.IsNotNull(raw.MftChangeTimeUtc);
+        Assert.AreEqual(DateTimeKind.Utc, node.CreationTime.Kind);
+    }
+
     private static Reader OpenImage(RetrieveMode mode, ScanErrorMode scanErrorMode = ScanErrorMode.Strict)
     {
         var path = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");

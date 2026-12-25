@@ -90,7 +90,7 @@ foreach (INode node in reader.GetNodes(@"C:\Data"))
 | `Minimal` | Name, size, attributes, and hierarchy data. |
 | `StandardInformations` | `Minimal` metadata plus creation, access, and change times. This is the default. |
 | `Streams` | File stream information. |
-| `Fragments` | File-fragment information. |
+| `Fragments` | File-fragment information, including streams automatically. |
 | `All` | Standard information, streams, and fragments. |
 
 The enum is flagged, so the optional data modes can be combined when a full scan is unnecessary:
@@ -100,6 +100,14 @@ var retrieveMode = RetrieveMode.StandardInformations | RetrieveMode.Streams;
 var reader = new NtfsReader(new DriveInfo(@"C:\"), retrieveMode);
 ```
 
+When fragments are not requested, or a stream is resident, `Fragments` is null and `FragmentCount` is zero. `Streams` includes the unnamed and named data streams of the MFT record itself as well as ordinary files.
+
+### Allocation bitmap and timestamps
+
+`MftBitmap` returns an independent copy of the MFT record-allocation bitmap, excluding cluster-allocation padding. Bit `n` indicates allocation of MFT record `n` at the time the bitmap was read. It is not the volume's cluster allocation bitmap and may still indicate records omitted during tolerant scanning. The misnamed `VolumeBitmap` property is an obsolete compatibility alias; the obsolete `BitmapDataAvailable` event cannot notify subscribers because the scan completes inside the constructor.
+
+With standard information enabled, `INode.RawTimestamps` exposes the four original unsigned FILETIME values. Each nullable UTC conversion returns null when the raw value cannot be represented as a .NET DateTime. Raw values remain available even in that case. The legacy DateTime properties retain their out-of-range exception behaviour; `LastChangeTime` continues to mean content modification (last write), not MFT metadata change.
+
 ### Choose the volume-handle sharing behavior
 
 The constructor's `consistency` argument controls the sharing mode requested when opening the raw volume handle. It does **not** create a snapshot.
@@ -107,9 +115,9 @@ The constructor's `consistency` argument controls the sharing mode requested whe
 | Option | Requested sharing mode | Intended use |
 |---|---|---|
 | `VolumeReadConsistency.BestEffort` | Allows normal sharing (`FileShare.All`). | Default behavior for ordinary scans. |
-| `VolumeReadConsistency.DenyConcurrentWrites` | Requests read-only sharing (`FileShare.Read`). | Use when the reader should request that concurrent writers not share the new volume handle. |
+| `VolumeReadConsistency.DenyConcurrentWrites` | Unsupported; throws `NotSupportedException`. | Retained for source compatibility only. |
 
-For a VSS-backed workflow, create and scan the snapshot outside this library; passing `DenyConcurrentWrites` alone cannot provide point-in-time consistency.
+Windows explicitly requires write sharing for volume handles ([CreateFileW documentation](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-createfilew#physical-disks-and-volumes)). For point-in-time consistency, create and scan a VSS snapshot outside this library using `BestEffort` sharing. The handle still requests read access only.
 
 ### Record error handling
 

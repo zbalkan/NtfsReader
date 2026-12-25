@@ -36,14 +36,9 @@ namespace System.IO.Filesystem.Ntfs
 {
     public partial class NtfsReader
     {
-        [Serializable, Flags]
-#pragma warning disable RCS1135 // Declare enum member with zero value (when enum has FlagsAttribute)
-        private enum FileAccess : int
-#pragma warning restore RCS1135 // Declare enum member with zero value (when enum has FlagsAttribute)
+        private enum FileAccess : uint
         {
-            Read = 1,
-            ReadWrite = Read | Write,
-            Write = 1 << 1
+            Read = 0x80000000 // GENERIC_READ
         }
 
         [Serializable]
@@ -78,7 +73,7 @@ namespace System.IO.Filesystem.Ntfs
         [return: MarshalAs(UnmanagedType.Bool)]
         private static partial bool ReadFile(SafeFileHandle hFile, IntPtr lpBuffer, uint nNumberOfBytesToRead, out uint lpNumberOfBytesRead, ref NativeOverlapped lpOverlapped);
 
-        private static IVolumeReader OpenVolume(string volumeDevicePath, string logicalDriveRoot, VolumeReadConsistency consistency)
+        internal static IVolumeReader OpenVolume(string volumeDevicePath, string logicalDriveRoot, VolumeReadConsistency consistency)
         {
             if (!Enum.IsDefined(consistency))
             {
@@ -88,11 +83,12 @@ namespace System.IO.Filesystem.Ntfs
             // Validate arguments before acquiring the handle.
             _ = NormalizeLogicalDriveRoot(logicalDriveRoot);
             var normalizedVolumeDevicePath = NormalizeVolumeDevicePath(volumeDevicePath);
-            var fileShare = consistency == VolumeReadConsistency.DenyConcurrentWrites
-                ? FileShare.Read
-                : FileShare.All;
+            if (consistency == VolumeReadConsistency.DenyConcurrentWrites)
+            {
+                throw new NotSupportedException("Windows requires write sharing when opening a volume. Use a VSS snapshot for point-in-time consistency.");
+            }
 
-            var handle = CreateFile(normalizedVolumeDevicePath, FileAccess.Read, fileShare,
+            var handle = CreateFile(normalizedVolumeDevicePath, FileAccess.Read, FileShare.All,
                 IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero);
 
             if (handle.IsInvalid)

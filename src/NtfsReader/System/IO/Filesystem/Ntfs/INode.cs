@@ -43,7 +43,10 @@ namespace System.IO.Filesystem.Ntfs
         DateTime CreationTime { get; }
         string FullName { get; }
         DateTime LastAccessTime { get; }
+        /// <summary>Legacy name for the last write (content modification) time.</summary>
         DateTime LastChangeTime { get; }
+        /// <summary>Raw standard-information timestamps; null when unavailable or not requested.</summary>
+        NtfsTimestamps? RawTimestamps => null;
         string? Name { get; }
         uint NodeIndex { get; }
         uint ParentNodeIndex { get; }

@@ -84,6 +84,27 @@ public sealed class VolumeReaderTests
         Assert.IsTrue(source.Disposed);
     }
 
+    [TestMethod]
+    public void InvalidRetrieveModeDisposesSourceWithoutReading()
+    {
+        var source = new TestVolumeReader();
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
+        {
+            using var reader = new Reader(source, "C:", (RetrieveMode)8);
+        });
+        Assert.AreEqual(0, source.ReadCount);
+        Assert.IsTrue(source.Disposed);
+    }
+
+    [TestMethod]
+    public void UnsupportedSharingPolicyIsRejectedBeforeOpeningDevice()
+    {
+        Assert.ThrowsExactly<NotSupportedException>(() =>
+        {
+            using var source = Reader.OpenVolume(@"\\.\C:", "C:", VolumeReadConsistency.DenyConcurrentWrites);
+        });
+    }
+
     private sealed class TestVolumeReader(IOException? failure = null) : IVolumeReader
     {
         public int ReadCount { get; private set; }
