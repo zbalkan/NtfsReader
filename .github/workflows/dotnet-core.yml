@@ -3,8 +3,17 @@ name: .NET 10
 on:
   push:
     branches: [master, 'fix/**', 'feat/**', 'test/**']
+    paths-ignore:
+      - '**/*.md'
   pull_request:
     branches: [master]
+    paths-ignore:
+      - '**/*.md'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.ref == 'refs/heads/master' && github.sha || 'latest' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 permissions:
   contents: read
@@ -12,26 +21,31 @@ permissions:
 jobs:
   generate-fixture:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install NTFS tools if absent
         run: |
           if ! command -v mkntfs >/dev/null || ! command -v ntfscp >/dev/null || ! command -v ntfsls >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y ntfs-3g
           fi
-      - name: Generate NTFS fixture
+      - name: Generate baseline NTFS fixture
         run: bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture"
-      - name: Generate alternative geometry fixtures
-        run: |
-          bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture/4kn" 4096 4096 64M
-          bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture/small-clusters" 512 512 32M
-          bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture/large-clusters" 512 131072 128M
+      - name: Generate 4Kn fixture
+        run: bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture/4kn" 4096 4096 64M
+      - name: Generate small-cluster fixture
+        run: bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture/small-clusters" 512 512 32M
+      - name: Generate large-cluster fixture
+        run: bash src/NtfsReader.Tests/Fixtures/generate.sh "$RUNNER_TEMP/ntfs-fixture/large-clusters" 512 131072 128M
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ntfs-fixture
           path: ${{ runner.temp }}/ntfs-fixture/
           if-no-files-found: error
+          retention-days: 7
 
   build-and-test:
     needs: generate-fixture
@@ -40,8 +54,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ntfs-fixture
@@ -54,6 +71,16 @@ jobs:
       - name: Build
         run: dotnet build src/NtfsReader.slnx --configuration Release --no-restore
       - name: Test
+        id: test
         env:
           NTFSREADER_TEST_IMAGE: ${{ runner.temp }}/ntfs-fixture/volume.ntfs
-        run: dotnet test src/NtfsReader.slnx --configuration Release --no-build --no-restore --verbosity normal
+          TEST_RESULTS_DIR: ${{ runner.temp }}/test-results
+        run: dotnet test src/NtfsReader.slnx --configuration Release --no-build --no-restore --verbosity normal --logger "trx;LogFileName=ntfs-tests.trx" --results-directory "${{ env.TEST_RESULTS_DIR }}"
+      - name: Upload failed test results
+        if: ${{ failure() && steps.test.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-${{ matrix.os }}
+          path: ${{ runner.temp }}/test-results/
+          if-no-files-found: warn
+          retention-days: 7
