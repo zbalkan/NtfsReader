@@ -15,7 +15,7 @@ The original text at the end of this file describes a small `netstandard2.0`-ori
 | **Paths and hard links** | Path matching is deterministic and ordinal; duplicate children are detected; full paths are cached; and `GetNodePaths` exposes every path associated with hard-linked nodes. The retained `GetNodesParallel` API now provides deterministic compatibility behavior and is obsolete in favor of `GetNodes`. [6] |
 | **Volume access and diagnostics** | Callers can explicitly select volume-handle sharing behavior through `VolumeReadConsistency` or supply a Win32 raw-volume device path directly. This supports reading a VSS `SnapshotDeviceObject` without resolving the live drive. The raw-volume open path reports useful Win32 diagnostics and the library no longer forces garbage collection in the host process. [6] |
 | **Memory and traversal performance** | The fork reduces temporary allocations by using stack-backed spans for volume names, exact-length string creation for full paths, pooled traversal storage, cached drive roots, and span-based segment comparisons. [7] |
-| **Tests and continuous integration** | The repository includes an MSTest project with focused binary-parsing and compatibility coverage, plus a modernized .NET 10 workflow for build, test, and package publication. [6] [8] |
+| **Tests and continuous integration** | The repository includes an MSTest project with focused binary-parsing and compatibility coverage, plus a .NET 10 workflow for build and test on Linux and Windows, with no automatic package publication. [6] [8] |
 
 > **Compatibility note.** Applications consuming this fork must target Windows and be compatible with `net10.0-windows10.0.17763.0`; the `netstandard2.0` reference in the historical README is retained only as part of the original text.
 
@@ -48,7 +48,7 @@ dotnet build src/NtfsReader.slnx --configuration Release
 dotnet test src/NtfsReader.slnx --configuration Release
 ```
 
-The test project targets Windows. Run these commands on a Windows system with the .NET 10 SDK installed.
+The test project targets Windows. Parser tests also run on Linux; tests that require the native Windows API run on Windows. The workflow builds and tests `master`, `fix/**`, `feat/**`, and `test/**` pushes without publishing packages.
 
 ## Use the library
 

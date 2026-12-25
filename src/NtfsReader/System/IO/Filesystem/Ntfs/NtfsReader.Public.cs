@@ -131,16 +131,19 @@ namespace System.IO.Filesystem.Ntfs
             _volumeHandle = null;
         }
 
-        private static string ResolveVolumeDevicePath(DriveInfo driveInfo)
+        internal static unsafe string ResolveVolumeDevicePath(DriveInfo driveInfo)
         {
             ArgumentNullException.ThrowIfNull(driveInfo);
 
             Span<char> volumeNameBuffer = stackalloc char[1024];
-            if (!GetVolumeNameForVolumeMountPoint(driveInfo.RootDirectory.Name, volumeNameBuffer))
+            fixed (char* buffer = volumeNameBuffer)
             {
-                throw new IOException(
-                    $"Unable to resolve the volume name for {driveInfo}. Win32 error: {Marshal.GetLastPInvokeError()}."
-                );
+                if (!GetVolumeNameForVolumeMountPoint(driveInfo.RootDirectory.Name, buffer, (uint)volumeNameBuffer.Length))
+                {
+                    throw new IOException(
+                        $"Unable to resolve the volume name for {driveInfo}. Win32 error: {Marshal.GetLastPInvokeError()}."
+                    );
+                }
             }
 
             var volumeNameLength = volumeNameBuffer.IndexOf('\0');
