@@ -79,52 +79,6 @@ namespace System.IO.Filesystem.Ntfs
             public ushort AttributeNumber;
         }
 
-        [StructLayout(LayoutKind.Sequential, Pack = 1)]
-        private struct AttributeFileName
-        {
-            public INodeReference ParentDirectory;
-            public ulong CreationTime;
-            public ulong ChangeTime;
-            public ulong LastWriteTime;
-            public ulong LastAccessTime;
-            public ulong AllocatedSize;
-            public ulong DataSize;
-            public uint FileAttributes;
-            public uint AlignmentOrReserved;
-            public byte NameLength;
-            public byte NameType;                 /* NTFS=0x01, DOS=0x02 */
-            public char Name;
-        };
-
-        [StructLayout(LayoutKind.Sequential, Pack = 1)]
-        private unsafe struct AttributeList
-        {
-            public AttributeType AttributeType;
-            public ushort Length;
-            public byte NameLength;
-            public byte NameOffset;
-            public ulong LowestVcn;
-            public INodeReference FileReferenceNumber;
-            public ushort Instance;
-            public fixed ushort AlignmentOrReserved[3];
-        };
-
-        [StructLayout(LayoutKind.Sequential, Pack = 1)]
-        private struct AttributeStandardInformation
-        {
-            public ulong CreationTime;
-            public ulong FileChangeTime;
-            public ulong MftChangeTime;
-            public ulong LastAccessTime;
-            public uint FileAttributes;       /* READ_ONLY=0x01, HIDDEN=0x02, SYSTEM=0x04, VOLUME_ID=0x08, ARCHIVE=0x20, DEVICE=0x40 */
-            public uint MaximumVersions;
-            public uint VersionNumber;
-            public uint ClassId;
-            public uint OwnerId;                        // NTFS 3.0 only
-            public uint SecurityId;                     // NTFS 3.0 only
-            public ulong QuotaCharge;                // NTFS 3.0 only
-            public ulong Usn;                              // NTFS 3.0 only
-        };
 
         [StructLayout(LayoutKind.Sequential, Pack = 1)]
         private unsafe struct BootSector
@@ -288,12 +242,10 @@ namespace System.IO.Filesystem.Ntfs
         /// </summary>
         private sealed class FragmentWrapper : IFragment
         {
-            private readonly StreamWrapper _owner;
-            private Fragment _fragment;
+            private readonly Fragment _fragment;
 
-            public FragmentWrapper(StreamWrapper owner, Fragment fragment)
+            public FragmentWrapper(Fragment fragment)
             {
-                _owner = owner;
                 _fragment = fragment;
             }
 
@@ -312,7 +264,7 @@ namespace System.IO.Filesystem.Ntfs
         private sealed class NodeWrapper : INode
         {
             private readonly NtfsReader _reader;
-            private Node _node;
+            private readonly Node _node;
             private IList<IStream>? _streamView;
 
             public NodeWrapper(NtfsReader reader, uint nodeIndex, Node node)
@@ -387,7 +339,6 @@ namespace System.IO.Filesystem.Ntfs
 
         private sealed class Stream
         {
-            public ulong Clusters;                      // Total number of clusters.
             public int NameIndex;
             public ulong Size;                          // Total number of bytes.
             public AttributeType Type;
@@ -448,7 +399,7 @@ namespace System.IO.Filesystem.Ntfs
                     var newFragments = new IFragment[fragments.Count];
                     for (var i = 0; i < fragments.Count; i++)
                     {
-                        newFragments[i] = new FragmentWrapper(this, fragments[i]);
+                        newFragments[i] = new FragmentWrapper(fragments[i]);
                     }
 
                     var view = Array.AsReadOnly(newFragments);
@@ -1184,8 +1135,6 @@ namespace System.IO.Filesystem.Ntfs
                         {
                             throw new NtfsException("A data-run resolves to a negative logical cluster number.");
                         }
-
-                        stream.Clusters = checked(stream.Clusters + runLength);
                     }
                 }
                 catch (OverflowException exception)

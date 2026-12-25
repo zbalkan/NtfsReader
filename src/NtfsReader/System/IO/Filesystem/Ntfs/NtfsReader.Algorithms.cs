@@ -208,10 +208,6 @@ namespace System.IO.Filesystem.Ntfs
         private void BuildHierarchyIndexes()
         {
             _fullPathCache = new string?[_nodes.Length];
-            foreach (var links in _fileNameLinks.Values)
-            {
-                RemoveDosAliases(links);
-            }
 
             var childCounts = new uint[_nodes.Length];
             _childLookup = new Dictionary<ChildKey, ChildEntry>(ChildKeyComparer.Instance);
