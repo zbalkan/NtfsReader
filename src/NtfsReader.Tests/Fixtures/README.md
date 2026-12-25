@@ -14,7 +14,7 @@ The hierarchy fixture also creates a compressed file via the ntfs-3g directory c
 
 ## Scale qualification
 
-Run `bash generate-scale.sh /path/to/new/output 60000` on Linux with ntfs-3g, FUSE, Python 3 and sudo. The optional second argument `1000000` selects the larger corpus. The mounted filesystem produces a TSV manifest of every corpus path, type, file size and inode number. The separate scale workflow runs on the qualification branch and can be dispatched manually after merging. It does not transfer large images between runners.
+Run `bash generate-scale.sh /path/to/new/output 60000` on Linux with ntfs-3g, FUSE, Python 3 and sudo. The optional second argument `1000000` selects the larger corpus. The mounted filesystem produces a TSV manifest of every corpus path, type, file size and inode number. The separate scale workflow runs the million-file corpus on the qualification branch and can be dispatched manually with either corpus size after merging. It does not transfer large images between runners.
 
 Set `NTFSREADER_SCALE_IMAGE` to the generated volume.ntfs and run `dotnet test src/NtfsReader.slnx --configuration Release --filter "TestCategory=Scale" --logger "console;verbosity=detailed"` from the repository root. Both Minimal and All are compared against the independent manifest. Scan elapsed time, managed allocations and approximate retained managed bytes are measured separately from listing time. These are observational measurements, not fixed performance thresholds. The run reports actual MFT fragment and split-record-boundary counts rather than assuming fragmentation.
 

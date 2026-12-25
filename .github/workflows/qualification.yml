@@ -41,7 +41,7 @@ jobs:
           dotnet-version: 10.0.x
       - name: Generate independent ground truth
         env:
-          FILE_COUNT: ${{ inputs.file_count || '60000' }}
+          FILE_COUNT: ${{ inputs.file_count || '1000000' }}
         run: bash src/NtfsReader.Tests/Fixtures/generate-scale.sh "$RUNNER_TEMP/scale" "$FILE_COUNT"
       - name: Qualify scan and record metrics
         env:
