@@ -1362,6 +1362,11 @@ namespace System.IO.Filesystem.Ntfs
             }
         }
 
+        // A base record has an entirely zero base reference. Record number zero alone
+        // is not sufficient: extensions of $MFT reference record zero with a sequence.
+        internal static bool IsBaseRecordReference(uint lowPart, ushort highPart, ushort sequenceNumber) =>
+            lowPart == 0 && highPart == 0 && sequenceNumber == 0;
+
         /// <summary>
         /// Process an actual MFT record from a bounded, already-fixup-applied buffer.
         /// </summary>
@@ -1381,9 +1386,9 @@ namespace System.IO.Filesystem.Ntfs
                 throw new NtfsException("An allocated MFT record is not an in-use FILE record.");
             }
 
-            var baseInode = ((ulong)fileRecordHeader.BaseFileRecord.InodeNumberHighPart << 32) +
-                fileRecordHeader.BaseFileRecord.InodeNumberLowPart;
-            if (baseInode != 0)
+            var baseReference = fileRecordHeader.BaseFileRecord;
+            if (!IsBaseRecordReference(baseReference.InodeNumberLowPart, baseReference.InodeNumberHighPart,
+                    baseReference.SequenceNumber))
             {
                 return false;
             }

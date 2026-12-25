@@ -2,7 +2,7 @@ name: NTFS scale qualification
 
 on:
   push:
-    branches: ['test/final-qualification']
+    branches: ['test/final-qualification', 'fix/mft-record-classification']
     paths-ignore:
       - '**/*.md'
   workflow_dispatch:

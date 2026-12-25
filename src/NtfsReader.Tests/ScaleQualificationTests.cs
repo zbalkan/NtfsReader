@@ -32,9 +32,13 @@ public sealed class ScaleQualificationTests
         var scanAllocated = GC.GetTotalAllocatedBytes(precise: true) - startAllocated;
         var retained = GC.GetTotalMemory(forceFullCollection: true) - baselineMemory;
         Assert.IsTrue(reader.IsComplete);
+        var listingAllocatedStart = GC.GetTotalAllocatedBytes(precise: true);
         var listingWatch = Stopwatch.StartNew();
         var nodes = reader.GetNodes(@"C:\Corpus");
         listingWatch.Stop();
+        var listingAllocated = GC.GetTotalAllocatedBytes(precise: true) - listingAllocatedStart;
+        var retainedWithListing = GC.GetTotalMemory(forceFullCollection: true) - baselineMemory;
+        Assert.AreEqual(0U, reader.GetNodes(@"C:\$MFT").Single().NodeIndex);
 
         var expected = new Dictionary<string, (uint Index, bool Directory, ulong Size)>(StringComparer.Ordinal);
         foreach (var line in File.ReadLines(manifest))
@@ -58,7 +62,8 @@ public sealed class ScaleQualificationTests
 
         Assert.AreEqual(0, expected.Count);
         Console.WriteLine($"QUALIFICATION mode={mode} entries={nodes.Count} scan_ms={scanWatch.Elapsed.TotalMilliseconds:F3} " +
-            $"listing_ms={listingWatch.Elapsed.TotalMilliseconds:F3} allocated_bytes={scanAllocated} retained_bytes={retained}");
+            $"listing_ms={listingWatch.Elapsed.TotalMilliseconds:F3} allocated_bytes={scanAllocated} retained_bytes={retained} " +
+            $"listing_allocated_bytes={listingAllocated} retained_with_listing_bytes={retainedWithListing}");
 
         if (mode == RetrieveMode.All)
         {
@@ -70,6 +75,7 @@ public sealed class ScaleQualificationTests
             Console.WriteLine($"QUALIFICATION mft_fragments={stream.FragmentCount} split_record_boundaries={splitBoundaries}");
         }
 
+        GC.KeepAlive(nodes);
         GC.KeepAlive(reader);
     }
 

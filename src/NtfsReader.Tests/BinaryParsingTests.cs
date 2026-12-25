@@ -10,6 +10,17 @@ namespace NtfsReader.Tests;
 public sealed class BinaryParsingTests
 {
     [TestMethod]
+    [DataRow(0U, (ushort)0, (ushort)0, true)]
+    [DataRow(0U, (ushort)0, (ushort)1, false)]
+    [DataRow(42U, (ushort)0, (ushort)7, false)]
+    [DataRow(0U, (ushort)1, (ushort)7, false)]
+    public void BaseRecordRequiresAnEntirelyZeroBaseReference(uint lowPart, ushort highPart,
+        ushort sequenceNumber, bool expected)
+    {
+        Assert.AreEqual(expected, Reader.IsBaseRecordReference(lowPart, highPart, sequenceNumber));
+    }
+
+    [TestMethod]
     [DataRow(0UL)]
     [DataRow(12345UL)]
     public void ContinuationExtentCannotOverwriteLogicalSize(ulong continuationSize)
