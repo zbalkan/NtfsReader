@@ -88,13 +88,40 @@ namespace System.IO.Filesystem.Ntfs
         {
         }
 
+        /// <summary>Initializes a mounted volume scan with an explicit record error policy.</summary>
+        public NtfsReader(DriveInfo driveInfo, RetrieveMode retrieveMode,
+            VolumeReadConsistency consistency, ScanErrorMode scanErrorMode)
+            : this(ResolveVolumeDevicePath(driveInfo), driveInfo?.Name ?? throw new ArgumentNullException(nameof(driveInfo)),
+                retrieveMode, consistency, scanErrorMode)
+        {
+        }
+
+        /// <summary>Initializes a device-path scan with an explicit record error policy.</summary>
+        public NtfsReader(string volumeDevicePath, string logicalDriveRoot, RetrieveMode retrieveMode,
+            VolumeReadConsistency consistency, ScanErrorMode scanErrorMode)
+            : this(OpenVolume(volumeDevicePath, logicalDriveRoot, consistency), logicalDriveRoot, retrieveMode, scanErrorMode)
+        {
+        }
+
+        /// <summary>Records omitted by tolerant recovery. An empty list does not imply snapshot consistency.</summary>
+        public IReadOnlyList<ScanIssue> Skipped => _skipped.AsReadOnly();
+
+        /// <summary>Whether the reader detected any record omissions.</summary>
+        public bool IsComplete => _skipped.Count == 0;
+
         // The constructor owns the supplied source and closes it even when parsing fails.
-        internal NtfsReader(IVolumeReader volumeReader, string logicalDriveRoot, RetrieveMode retrieveMode)
+        internal NtfsReader(IVolumeReader volumeReader, string logicalDriveRoot, RetrieveMode retrieveMode, ScanErrorMode scanErrorMode = ScanErrorMode.Strict)
         {
             ArgumentNullException.ThrowIfNull(volumeReader);
 
             using (volumeReader)
             {
+                if (!Enum.IsDefined(scanErrorMode))
+                {
+                    throw new ArgumentOutOfRangeException(nameof(scanErrorMode));
+                }
+
+                _scanErrorMode = scanErrorMode;
                 _driveRoot = NormalizeLogicalDriveRoot(logicalDriveRoot);
                 _retrieveMode = retrieveMode;
                 _volumeReader = volumeReader;
@@ -109,6 +136,7 @@ namespace System.IO.Filesystem.Ntfs
                 }
             }
 
+            ValidateHierarchy();
             BuildHierarchyIndexes();
 
             // Cleanup state only used while reading the MFT. Do not force collection in the host process.
@@ -189,6 +217,11 @@ namespace System.IO.Filesystem.Ntfs
             if (nodeIndex >= _nodes.Length)
             {
                 throw new ArgumentOutOfRangeException(nameof(nodeIndex));
+            }
+
+            if (_nodes[nodeIndex].NameIndex == 0)
+            {
+                return [];
             }
 
             if (!_fileNameLinks.TryGetValue(nodeIndex, out var links))

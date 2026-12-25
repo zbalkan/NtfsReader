@@ -247,10 +247,12 @@ namespace System.IO.Filesystem.Ntfs
             public int NameIndex;
             public uint ParentNodeIndex;
             public byte NameType;
+            public ushort SequenceNumber;
+            public ushort ParentSequenceNumber;
             public ulong Size;
         }
 
-        internal readonly record struct FileNameLink(uint ParentNodeIndex, int NameIndex, byte NameType);
+        internal readonly record struct FileNameLink(uint ParentNodeIndex, int NameIndex, byte NameType, ushort ParentSequenceNumber = 0);
 
         private readonly record struct StreamKey(AttributeType Type, int NameIndex);
 
@@ -535,6 +537,8 @@ namespace System.IO.Filesystem.Ntfs
         private readonly List<string> _names = [string.Empty];
         private readonly Node[] _nodes;
         private readonly RetrieveMode _retrieveMode;
+        private readonly ScanErrorMode _scanErrorMode;
+        private readonly List<ScanIssue> _skipped = [];
         private byte[]? _bitmapData;
         private readonly DiskInfoWrapper _diskInfo;
         private StandardInformation[]? _standardInformations;
@@ -1051,7 +1055,8 @@ namespace System.IO.Filesystem.Ntfs
             var link = new FileNameLink(
                 checked((uint)parentNodeIndex),
                 GetNameIndex(MemoryMarshal.Cast<byte, char>(nameBytes)),
-                value[65]
+                value[65],
+                System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(value[6..8])
             );
 
             RegisterFileNameLink(ref node, nodeIndex, _fileNameLinks, link);
@@ -1065,10 +1070,11 @@ namespace System.IO.Filesystem.Ntfs
                 node.ParentNodeIndex = link.ParentNodeIndex;
                 node.NameIndex = link.NameIndex;
                 node.NameType = link.NameType;
+                node.ParentSequenceNumber = link.ParentSequenceNumber;
                 return;
             }
 
-            var canonical = new FileNameLink(node.ParentNodeIndex, node.NameIndex, node.NameType);
+            var canonical = new FileNameLink(node.ParentNodeIndex, node.NameIndex, node.NameType, node.ParentSequenceNumber);
             if (!linksByNode.TryGetValue(nodeIndex, out var links))
             {
                 links = [canonical];
@@ -1092,6 +1098,7 @@ namespace System.IO.Filesystem.Ntfs
                 node.ParentNodeIndex = link.ParentNodeIndex;
                 node.NameIndex = link.NameIndex;
                 node.NameType = link.NameType;
+                node.ParentSequenceNumber = link.ParentSequenceNumber;
             }
         }
 
@@ -1360,31 +1367,38 @@ namespace System.IO.Filesystem.Ntfs
                         "The MFT record buffer offset"
                     );
                     var record = data.AsSpan(recordOffset, recordLength);
-                    FixupRawMftdata(record);
-
-                    List<Stream>? streams = null;
-                    if ((_retrieveMode & RetrieveMode.Streams) == RetrieveMode.Streams)
+                    try
                     {
-                        streams = [];
+                        FixupRawMftdata(record);
+
+                        List<Stream>? streams = null;
+                        if ((_retrieveMode & RetrieveMode.Streams) == RetrieveMode.Streams)
+                        {
+                            streams = [];
+                        }
+
+                        if (!ProcessMftRecord(record, nodeIndex, out var newNode, streams, false, out var attributeListReferences))
+                        {
+                            continue;
+                        }
+
+                        ResolveAttributeListReferences(
+                            ref newNode,
+                            nodeIndex,
+                            attributeListReferences,
+                            streams,
+                            false,
+                            dataStream
+                        );
+                        nodes[nodeIndex] = newNode;
+                        if (streams != null)
+                        {
+                            _streams![nodeIndex] = streams.ToArray();
+                        }
                     }
-
-                    if (!ProcessMftRecord(record, nodeIndex, out var newNode, streams, false, out var attributeListReferences))
+                    catch (NtfsException exception) when (nodeIndex != ROOT_DIRECTORY && exception is not MftMappingException)
                     {
-                        continue;
-                    }
-
-                    ResolveAttributeListReferences(
-                        ref newNode,
-                        nodeIndex,
-                        attributeListReferences,
-                        streams,
-                        false,
-                        dataStream
-                    );
-                    nodes[nodeIndex] = newNode;
-                    if (streams != null)
-                    {
-                        _streams![nodeIndex] = streams.ToArray();
+                        OmitRecord(nodes, nodeIndex, exception);
                     }
                 }
 
@@ -1418,7 +1432,7 @@ namespace System.IO.Filesystem.Ntfs
             var fileRecordHeader = ReadStruct<FileRecordHeader>(record, "The MFT record header");
             if (fileRecordHeader.RecordHeader.Type != RecordType.File || (fileRecordHeader.Flags & 1) == 0)
             {
-                return false;
+                throw new NtfsException("An allocated MFT record is not an in-use FILE record.");
             }
 
             var baseInode = ((ulong)fileRecordHeader.BaseFileRecord.InodeNumberHighPart << 32) +
@@ -1436,6 +1450,7 @@ namespace System.IO.Filesystem.Ntfs
             }
 
             node.ParentNodeIndex = ROOT_DIRECTORY;
+            node.SequenceNumber = fileRecordHeader.SequenceNumber;
             if ((fileRecordHeader.Flags & 2) != 0)
             {
                 node.Attributes |= Attributes.Directory;

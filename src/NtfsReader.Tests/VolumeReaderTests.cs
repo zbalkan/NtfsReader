@@ -53,6 +53,37 @@ public sealed class VolumeReaderTests
         Assert.IsTrue(source.Disposed);
     }
 
+    [TestMethod]
+    public void TolerantModeDoesNotSuppressVolumeIoOrBootstrapFailure()
+    {
+        var failure = new IOException("Test read failure.");
+        var failedSource = new TestVolumeReader(failure);
+        Assert.AreSame(failure, Assert.ThrowsExactly<IOException>(() =>
+        {
+            using var reader = new Reader(failedSource, "C:", RetrieveMode.Minimal, ScanErrorMode.Tolerant);
+        }));
+        Assert.IsTrue(failedSource.Disposed);
+
+        var emptySource = new TestVolumeReader();
+        Assert.ThrowsExactly<NtfsException>(() =>
+        {
+            using var reader = new Reader(emptySource, "C:", RetrieveMode.Minimal, ScanErrorMode.Tolerant);
+        });
+        Assert.IsTrue(emptySource.Disposed);
+    }
+
+    [TestMethod]
+    public void InvalidScanPolicyDisposesSourceWithoutReading()
+    {
+        var source = new TestVolumeReader();
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
+        {
+            using var reader = new Reader(source, "C:", RetrieveMode.Minimal, (ScanErrorMode)99);
+        });
+        Assert.AreEqual(0, source.ReadCount);
+        Assert.IsTrue(source.Disposed);
+    }
+
     private sealed class TestVolumeReader(IOException? failure = null) : IVolumeReader
     {
         public int ReadCount { get; private set; }

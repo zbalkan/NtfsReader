@@ -111,6 +111,22 @@ The constructor's `consistency` argument controls the sharing mode requested whe
 
 For a VSS-backed workflow, create and scan the snapshot outside this library; passing `DenyConcurrentWrites` alone cannot provide point-in-time consistency.
 
+### Record error handling
+
+Existing constructors use strict scanning. To permit recovery from individual MFT parsing failures, pass an explicit policy:
+
+```csharp
+using var reader = new NtfsReader(new DriveInfo(@"C:\"),
+    RetrieveMode.StandardInformations, VolumeReadConsistency.BestEffort, ScanErrorMode.Tolerant);
+if (!reader.IsComplete)
+{
+    foreach (var issue in reader.Skipped)
+        Console.Error.WriteLine(issue);
+}
+```
+
+A tolerant scan omits a base record when its metadata or a referenced extension cannot be interpreted. Unresolvable directory ancestry and stale filename parent references also cause omission; all links of an affected file are omitted conservatively. I/O failures, MFT bootstrap or mapping failures, and a missing root directory remain fatal. `IsComplete` only indicates that no omissions were detected; it does not certify snapshot consistency or prove that every possible filesystem inconsistency was detected.
+
 ### Read a VSS snapshot
 
 `NtfsReader` does not create, retain, or delete a VSS snapshot. After a VSS requester has created one, pass its `SnapshotDeviceObject` to the device-path constructor rather than creating the reader from `new DriveInfo(@"C:\")`. Microsoft documents this device object as the root for the shadow-copied volume; it has no trailing backslash. [10]

@@ -140,7 +140,19 @@ public sealed class NtfsImageTests
         Assert.AreEqual(0, reader.GetNodes(@"C:\readme").Count);
     }
 
-    private static Reader OpenImage(RetrieveMode mode)
+    [TestMethod]
+    public void CleanTolerantScanMatchesStrictScan()
+    {
+        using var strict = OpenImage(RetrieveMode.All);
+        using var tolerant = OpenImage(RetrieveMode.All, ScanErrorMode.Tolerant);
+        Assert.IsTrue(strict.IsComplete);
+        Assert.IsTrue(tolerant.IsComplete);
+        Assert.AreEqual(0, tolerant.Skipped.Count);
+        CollectionAssert.AreEqual(strict.GetNodes(@"C:\").Select(node => node.FullName).ToArray(),
+            tolerant.GetNodes(@"C:\").Select(node => node.FullName).ToArray());
+    }
+
+    private static Reader OpenImage(RetrieveMode mode, ScanErrorMode scanErrorMode = ScanErrorMode.Strict)
     {
         var path = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
         if (string.IsNullOrWhiteSpace(path))
@@ -149,7 +161,7 @@ public sealed class NtfsImageTests
         }
 
         Assert.IsNotNull(path);
-        return new Reader(new ImageVolumeReader(path), "C:", mode);
+        return new Reader(new ImageVolumeReader(path), "C:", mode, scanErrorMode);
     }
 
     private static void AssertFile(Reader reader, string path, ulong size, RetrieveMode mode)

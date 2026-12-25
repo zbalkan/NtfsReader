@@ -236,20 +236,27 @@ namespace System.IO.Filesystem.Ntfs
                     continue;
                 }
 
-                if (!recordCache.TryGetValue(reference.FileRecordNumber, out var extensionRecord))
+                try
                 {
-                    extensionRecord = ReadMftRecord(mftDataStream, reference.FileRecordNumber);
-                    recordCache.Add(reference.FileRecordNumber, extensionRecord);
-                }
+                    if (!recordCache.TryGetValue(reference.FileRecordNumber, out var extensionRecord))
+                    {
+                        extensionRecord = ReadMftRecord(mftDataStream, reference.FileRecordNumber);
+                        recordCache.Add(reference.FileRecordNumber, extensionRecord);
+                    }
 
-                ProcessExtensionRecord(
-                    ref node,
-                    baseNodeIndex,
-                    extensionRecord,
-                    reference,
-                    streams,
-                    isMftNode
-                );
+                    ProcessExtensionRecord(
+                        ref node,
+                        baseNodeIndex,
+                        extensionRecord,
+                        reference,
+                        streams,
+                        isMftNode
+                    );
+                }
+                catch (NtfsException exception) when (exception is not MftMappingException)
+                {
+                    throw new ExtensionRecordException(reference.FileRecordNumber, exception);
+                }
             }
         }
 
@@ -259,8 +266,20 @@ namespace System.IO.Filesystem.Ntfs
             var recordOffset = CheckedMultiply(recordNumber, _diskInfo.BytesPerMftRecord, "The MFT record offset");
             var record = new byte[recordLength];
             var cursor = new MftReadCursor();
-            ReadMftRange(_volumeReader!, mftDataStream.Fragments, mftDataStream.Size, _diskInfo.BytesPerCluster,
-                record, recordOffset, ref cursor);
+            if (recordOffset > mftDataStream.Size || (ulong)recordLength > mftDataStream.Size - recordOffset)
+            {
+                throw new NtfsException("The extension record lies outside the MFT.");
+            }
+
+            try
+            {
+                ReadMftRange(_volumeReader!, mftDataStream.Fragments, mftDataStream.Size, _diskInfo.BytesPerCluster,
+                    record, recordOffset, ref cursor);
+            }
+            catch (NtfsException exception)
+            {
+                throw new MftMappingException(exception);
+            }
             FixupRawMftdata(record);
             return record;
         }
