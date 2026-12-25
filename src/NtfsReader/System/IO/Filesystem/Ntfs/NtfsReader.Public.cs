@@ -141,8 +141,12 @@ namespace System.IO.Filesystem.Ntfs
                 }
             }
 
-            ValidateHierarchy();
-            BuildHierarchyIndexes();
+            // Omitting a directory with an outdated name also invalidates its content.
+            do
+            {
+                ValidateHierarchy();
+            }
+            while (!BuildHierarchyIndexes());
 
             // Cleanup state only used while reading the MFT. Do not force collection in the host process.
             _nameIndex = null;

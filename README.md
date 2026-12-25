@@ -133,7 +133,7 @@ if (!reader.IsComplete)
 }
 ```
 
-A tolerant scan omits a base record when its metadata or a referenced extension cannot be interpreted. Unresolvable directory ancestry and stale filename parent references also cause omission; all links of an affected file are omitted conservatively. I/O failures, MFT bootstrap or mapping failures, and a missing root directory remain fatal. `IsComplete` only indicates that no omissions were detected; it does not certify snapshot consistency or prove that every possible filesystem inconsistency was detected.
+A tolerant scan omits a base record when its metadata or a referenced extension cannot be interpreted. Unresolvable directory ancestry and stale filename parent references also cause omission; all links of an affected file are omitted conservatively. When two records have the same name in one directory because a file was replaced during the scan, the record that was read first is omitted. I/O failures, MFT bootstrap or mapping failures, and a missing root directory remain fatal. `IsComplete` only indicates that no omissions were detected; it does not certify snapshot consistency or prove that every possible filesystem inconsistency was detected.
 
 ### Read a VSS snapshot
 

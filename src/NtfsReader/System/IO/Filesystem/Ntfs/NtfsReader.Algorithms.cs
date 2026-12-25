@@ -205,8 +205,11 @@ namespace System.IO.Filesystem.Ntfs
             }
         }
 
-        private void BuildHierarchyIndexes()
+        /// <returns>False if records were omitted because their name is used twice.</returns>
+        private bool BuildHierarchyIndexes()
         {
+            var omittedBefore = _skipped.Count;
+            _caseVariants.Clear();
             _fullPathCache = new string?[_nodes.Length];
             foreach (var links in _fileNameLinks.Values)
             {
@@ -234,10 +237,22 @@ namespace System.IO.Filesystem.Ntfs
 
                 if (!_caseVariants.TryAdd(key, entry))
                 {
-                    throw new InvalidDataException(
-                        $"The MFT contains duplicate child names for parent {entry.ParentNodeIndex}: {key.Name}."
-                    );
+                    var reason = $"The MFT contains duplicate child names for parent {entry.ParentNodeIndex}: {key.Name}.";
+                    if (_scanErrorMode == ScanErrorMode.Strict)
+                    {
+                        throw new InvalidDataException(reason);
+                    }
+
+                    // The name moved to another record during the scan. Records are read in ascending
+                    // order, so the one with the lower number was read earlier and is outdated.
+                    OmitRecord(_nodes, _caseVariants[key].NodeIndex, new NtfsException(reason));
+                    _caseVariants[key] = entry;
                 }
+            }
+
+            if (_skipped.Count != omittedBefore)
+            {
+                return false;
             }
 
             _childOffsets = new uint[_nodes.Length + 1];
@@ -252,6 +267,8 @@ namespace System.IO.Filesystem.Ntfs
             {
                 _children[nextChild[entry.ParentNodeIndex]++] = entry;
             }
+
+            return true;
         }
 
         private bool TryResolveRootPath(string rootPath, out ChildEntry entry)
