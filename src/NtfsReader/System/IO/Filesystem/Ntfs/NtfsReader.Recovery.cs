@@ -30,6 +30,14 @@ namespace System.IO.Filesystem.Ntfs
             }
         }
 
+        private enum DirectoryState : byte
+        {
+            Unvisited,
+            Visiting,
+            Valid,
+            Invalid
+        }
+
         // Resolve directory ancestry once, then validate each file's links against the resolved
         // directories. A failed ancestor cannot leave a seemingly valid descendant path.
         private void ValidateHierarchy()
@@ -45,12 +53,12 @@ namespace System.IO.Filesystem.Ntfs
                 RemoveDosAliases(links);
             }
 
-            var states = new byte[_nodes.Length];
-            states[ROOT_DIRECTORY] = 2;
+            var states = new DirectoryState[_nodes.Length];
+            states[ROOT_DIRECTORY] = DirectoryState.Valid;
             var chain = new List<uint>();
             for (uint index = 0; index < _nodes.Length; index++)
             {
-                if (states[index] != 0 || _nodes[index].NameIndex == 0 ||
+                if (states[index] != DirectoryState.Unvisited || _nodes[index].NameIndex == 0 ||
                     (_nodes[index].Attributes & Attributes.Directory) == 0)
                 {
                     continue;
@@ -59,9 +67,9 @@ namespace System.IO.Filesystem.Ntfs
                 chain.Clear();
                 var current = index;
                 var valid = true;
-                while (states[current] == 0)
+                while (states[current] == DirectoryState.Unvisited)
                 {
-                    states[current] = 1;
+                    states[current] = DirectoryState.Visiting;
                     chain.Add(current);
                     var node = _nodes[current];
                     if (!IsValidParent(node.ParentNodeIndex, node.ParentSequenceNumber) ||
@@ -75,10 +83,10 @@ namespace System.IO.Filesystem.Ntfs
                     current = node.ParentNodeIndex;
                 }
 
-                valid &= states[current] == 2;
+                valid &= states[current] == DirectoryState.Valid;
                 foreach (var member in chain)
                 {
-                    states[member] = valid ? (byte)2 : (byte)3;
+                    states[member] = valid ? DirectoryState.Valid : DirectoryState.Invalid;
                     if (!valid)
                     {
                         OmitRecord(_nodes, member, new NtfsException("Directory ancestry cannot be resolved."));

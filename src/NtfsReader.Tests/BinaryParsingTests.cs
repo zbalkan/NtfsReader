@@ -270,6 +270,24 @@ public sealed class BinaryParsingTests
     }
 
     [TestMethod]
+    public void PrimaryFilenameAssignmentPreservesParentSequenceAndNamespace()
+    {
+        Reader.Node node = default;
+        Dictionary<uint, List<Reader.FileNameLink>> links = [];
+        Reader.RegisterFileNameLink(ref node, 42, links, new(5, 1, 2, 17));
+        Assert.AreEqual(5U, node.ParentNodeIndex);
+        Assert.AreEqual(1, node.NameIndex);
+        Assert.AreEqual((byte)2, node.NameType);
+        Assert.AreEqual((ushort)17, node.ParentSequenceNumber);
+
+        Reader.RegisterFileNameLink(ref node, 42, links, new(7, 2, 1, 29));
+        Assert.AreEqual(7U, node.ParentNodeIndex);
+        Assert.AreEqual(2, node.NameIndex);
+        Assert.AreEqual((byte)1, node.NameType);
+        Assert.AreEqual((ushort)29, node.ParentSequenceNumber);
+    }
+
+    [TestMethod]
     [DataRow(@"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy42", @"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy42")]
     [DataRow(@"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy42\", @"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy42")]
     [DataRow(@"\\?\Volume{01234567-89AB-CDEF-0123-456789ABCDEF}\", @"\\?\Volume{01234567-89AB-CDEF-0123-456789ABCDEF}")]

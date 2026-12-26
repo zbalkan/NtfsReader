@@ -60,7 +60,7 @@ namespace System.IO.Filesystem.Ntfs
             DriveInfo driveInfo,
             RetrieveMode retrieveMode = RetrieveMode.StandardInformations,
             VolumeReadConsistency consistency = VolumeReadConsistency.BestEffort)
-            : this(ResolveVolumeDevicePath(driveInfo), driveInfo?.Name ?? throw new ArgumentNullException(nameof(driveInfo)), retrieveMode, consistency)
+            : this(ResolveVolumeDevicePath(driveInfo), driveInfo.Name, retrieveMode, consistency)
         {
         }
 
@@ -91,7 +91,7 @@ namespace System.IO.Filesystem.Ntfs
         /// <exception cref="OperationCanceledException">The scan was cancelled.</exception>
         public NtfsReader(DriveInfo driveInfo, RetrieveMode retrieveMode,
             VolumeReadConsistency consistency, ScanErrorMode scanErrorMode, CancellationToken cancellationToken = default)
-            : this(ResolveVolumeDevicePath(driveInfo), driveInfo?.Name ?? throw new ArgumentNullException(nameof(driveInfo)),
+            : this(ResolveVolumeDevicePath(driveInfo), driveInfo.Name,
                 retrieveMode, consistency, scanErrorMode, cancellationToken)
         {
         }

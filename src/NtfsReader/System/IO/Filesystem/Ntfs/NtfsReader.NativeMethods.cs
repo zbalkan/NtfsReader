@@ -41,21 +41,14 @@ namespace System.IO.Filesystem.Ntfs
             Read = 0x80000000 // GENERIC_READ
         }
 
-        [Serializable]
         private enum FileMode : int
         {
-            CreateNew = 1,
-            Create = 2,
-            Open = 3,
-            OpenOrCreate = 4,
-            Truncate = 5,
-            Append = 6
+            Open = 3
         }
 
-        [Serializable, Flags]
+        [Flags]
         private enum FileShare : int
         {
-            None = 0,
             Read = 1,
             Write = 1 << 1,
             Delete = 1 << 2,

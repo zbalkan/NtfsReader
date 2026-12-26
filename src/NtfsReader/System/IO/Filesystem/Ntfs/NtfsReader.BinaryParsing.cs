@@ -65,16 +65,6 @@ namespace System.IO.Filesystem.Ntfs
             return checked((int)length);
         }
 
-        private static int CheckedUtf16ByteLength(int characterCount, string field)
-        {
-            if (characterCount < 0 || characterCount > int.MaxValue / sizeof(char))
-            {
-                throw new NtfsException($"{field} has an invalid UTF-16 length.");
-            }
-
-            return checked(characterCount * sizeof(char));
-        }
-
         private static ulong CheckedMultiply(ulong left, ulong right, string field)
         {
             try
@@ -174,7 +164,7 @@ namespace System.IO.Filesystem.Ntfs
 
                 var entry = SliceChecked(remaining, 0, entryLength, "The $ATTRIBUTE_LIST entry");
                 var nameLength = entry[6];
-                var nameByteLength = CheckedUtf16ByteLength(nameLength, "The $ATTRIBUTE_LIST entry name");
+                var nameByteLength = nameLength * sizeof(char);
                 if (nameLength > 0)
                 {
                     _ = SliceChecked(entry, entry[7], nameByteLength, "The $ATTRIBUTE_LIST entry name");
@@ -281,7 +271,7 @@ namespace System.IO.Filesystem.Ntfs
             bool isMftNode)
         {
             var header = ReadStruct<FileRecordHeader>(extensionRecord, "The extension MFT record header");
-            if (header.RecordHeader.Type != RecordType.File || (header.Flags & 1) == 0)
+            if (header.RecordHeader.Type != RecordType.File || (header.Flags & FileRecordInUse) == 0)
             {
                 throw new NtfsException("An $ATTRIBUTE_LIST reference does not point to an in-use FILE record.");
             }

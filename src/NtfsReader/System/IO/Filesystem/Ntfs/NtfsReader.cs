@@ -185,6 +185,14 @@ namespace System.IO.Filesystem.Ntfs
             public ushort SequenceNumber;
             public ushort ParentSequenceNumber;
             public ulong Size;
+
+            internal void SetPrimaryLink(FileNameLink link)
+            {
+                ParentNodeIndex = link.ParentNodeIndex;
+                NameIndex = link.NameIndex;
+                NameType = link.NameType;
+                ParentSequenceNumber = link.ParentSequenceNumber;
+            }
         }
 
         internal readonly record struct FileNameLink(uint ParentNodeIndex, int NameIndex, byte NameType, ushort ParentSequenceNumber = 0);
@@ -413,7 +421,10 @@ namespace System.IO.Filesystem.Ntfs
         private const long DEFAULT_NTFS_BOOT_SIGNATURE = 0x202020205346544E;
         private const uint END_MARKER = 0xFFFFFFFF;
         private const uint ROOT_DIRECTORY = 5;
-        private const ulong VIRTUAL_FRAGMENT = 18446744073709551615; // _UI64_MAX - 1 */
+        private const ulong VIRTUAL_FRAGMENT = ulong.MaxValue;
+        private const byte DosNameType = 2;
+        private const ushort FileRecordInUse = 1;
+        private const ushort FileRecordDirectory = 2;
         #endregion Constants
 
         private readonly string _driveRoot;
@@ -766,7 +777,7 @@ namespace System.IO.Filesystem.Ntfs
                     throw new NtfsException("An MFT attribute has an invalid resident flag.");
                 }
 
-                var attributeNameByteLength = CheckedUtf16ByteLength(attribute.NameLength, "The MFT attribute name");
+                var attributeNameByteLength = attribute.NameLength * sizeof(char);
                 var attributeNameBytes = attribute.NameLength == 0
                     ? ReadOnlySpan<byte>.Empty
                     : SliceChecked(attributeData, attribute.NameOffset, attributeNameByteLength, "The MFT attribute name");
@@ -936,7 +947,7 @@ namespace System.IO.Filesystem.Ntfs
             }
 
             var nameLength = value[64];
-            var nameByteLength = CheckedUtf16ByteLength(nameLength, "The $FILE_NAME value");
+            var nameByteLength = nameLength * sizeof(char);
             var nameBytes = SliceChecked(value, FileNameFixedValueSize, nameByteLength, "The $FILE_NAME name");
 
             var link = new FileNameLink(
@@ -954,10 +965,7 @@ namespace System.IO.Filesystem.Ntfs
         {
             if (node.NameIndex == 0)
             {
-                node.ParentNodeIndex = link.ParentNodeIndex;
-                node.NameIndex = link.NameIndex;
-                node.NameType = link.NameType;
-                node.ParentSequenceNumber = link.ParentSequenceNumber;
+                node.SetPrimaryLink(link);
                 return;
             }
 
@@ -982,18 +990,15 @@ namespace System.IO.Filesystem.Ntfs
             {
                 links.Add(link);
             }
-            else if (links[existing].NameType == 2 && link.NameType != 2)
+            else if (links[existing].NameType == DosNameType && link.NameType != DosNameType)
             {
                 links[existing] = link;
             }
 
             // Only DOS aliases are less preferred; POSIX names are genuine links too.
-            if (canonical.NameType == 2 && link.NameType != 2)
+            if (canonical.NameType == DosNameType && link.NameType != DosNameType)
             {
-                node.ParentNodeIndex = link.ParentNodeIndex;
-                node.NameIndex = link.NameIndex;
-                node.NameType = link.NameType;
-                node.ParentSequenceNumber = link.ParentSequenceNumber;
+                node.SetPrimaryLink(link);
             }
         }
 
@@ -1002,14 +1007,14 @@ namespace System.IO.Filesystem.Ntfs
             var parentsWithRealNames = new HashSet<uint>();
             foreach (var link in links)
             {
-                if (link.NameType != 2)
+                if (link.NameType != DosNameType)
                 {
                     parentsWithRealNames.Add(link.ParentNodeIndex);
                 }
             }
 
             // Preserve a DOS-only name when the record has no other link in that directory.
-            links.RemoveAll(link => link.NameType == 2 && parentsWithRealNames.Contains(link.ParentNodeIndex));
+            links.RemoveAll(link => link.NameType == DosNameType && parentsWithRealNames.Contains(link.ParentNodeIndex));
         }
 
         private void ProcessStandardInformationAttribute(ref Node node, uint nodeIndex, ReadOnlySpan<byte> value)
@@ -1363,7 +1368,7 @@ namespace System.IO.Filesystem.Ntfs
             node = default;
             attributeListReferences.Clear();
             var fileRecordHeader = ReadStruct<FileRecordHeader>(record, "The MFT record header");
-            if (fileRecordHeader.RecordHeader.Type != RecordType.File || (fileRecordHeader.Flags & 1) == 0)
+            if (fileRecordHeader.RecordHeader.Type != RecordType.File || (fileRecordHeader.Flags & FileRecordInUse) == 0)
             {
                 throw new NtfsException("An allocated MFT record is not an in-use FILE record.");
             }
@@ -1384,7 +1389,7 @@ namespace System.IO.Filesystem.Ntfs
 
             node.ParentNodeIndex = ROOT_DIRECTORY;
             node.SequenceNumber = fileRecordHeader.SequenceNumber;
-            if ((fileRecordHeader.Flags & 2) != 0)
+            if ((fileRecordHeader.Flags & FileRecordDirectory) != 0)
             {
                 node.Attributes |= Attributes.Directory;
             }
