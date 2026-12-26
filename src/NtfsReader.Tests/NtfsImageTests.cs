@@ -267,6 +267,39 @@ public sealed class NtfsImageTests
     }
 
     [TestMethod]
+    public void MetadataViewsRemainReadOnlyCachedAndUsableAfterDisposal()
+    {
+        using var reader = OpenImage(RetrieveMode.All);
+        var node = reader.GetNodes(@"C:\nonresident.bin").Single();
+        var streams = node.Streams;
+        Assert.IsNotNull(streams);
+        Assert.IsTrue(streams.IsReadOnly);
+        Assert.AreSame(streams, node.Streams);
+
+        var stream = streams.Single(value => string.IsNullOrEmpty(value.Name));
+        var fragments = stream.Fragments;
+        Assert.IsNotNull(fragments);
+        Assert.IsTrue(fragments.IsReadOnly);
+        Assert.AreSame(fragments, stream.Fragments);
+        Assert.AreEqual(stream.FragmentCount, fragments.Count);
+
+        var first = fragments[0];
+        var expectedSize = node.Size;
+        var expectedLcn = first.Lcn;
+        var expectedEnd = first.NextVcn;
+        Assert.ThrowsExactly<NotSupportedException>(() => streams.Clear());
+        Assert.ThrowsExactly<NotSupportedException>(() => fragments.Clear());
+
+        reader.Dispose();
+        Assert.AreEqual(expectedSize, stream.Size);
+        Assert.AreEqual(expectedLcn, fragments[0].Lcn);
+        Assert.AreEqual(expectedEnd, fragments[0].NextVcn);
+        Assert.AreEqual(@"C:\nonresident.bin", node.FullName);
+        Assert.AreEqual("nonresident.bin", node.Name);
+        Assert.AreSame(first, fragments[0]);
+    }
+
+    [TestMethod]
     public void ExposesRawStandardInformationTimestampsOnlyWhenRetrieved()
     {
         using var minimal = OpenImage(RetrieveMode.Minimal);

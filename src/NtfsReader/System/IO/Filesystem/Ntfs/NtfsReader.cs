@@ -79,52 +79,6 @@ namespace System.IO.Filesystem.Ntfs
             public ushort AttributeNumber;
         }
 
-        [StructLayout(LayoutKind.Sequential, Pack = 1)]
-        private struct AttributeFileName
-        {
-            public INodeReference ParentDirectory;
-            public ulong CreationTime;
-            public ulong ChangeTime;
-            public ulong LastWriteTime;
-            public ulong LastAccessTime;
-            public ulong AllocatedSize;
-            public ulong DataSize;
-            public uint FileAttributes;
-            public uint AlignmentOrReserved;
-            public byte NameLength;
-            public byte NameType;                 /* NTFS=0x01, DOS=0x02 */
-            public char Name;
-        };
-
-        [StructLayout(LayoutKind.Sequential, Pack = 1)]
-        private unsafe struct AttributeList
-        {
-            public AttributeType AttributeType;
-            public ushort Length;
-            public byte NameLength;
-            public byte NameOffset;
-            public ulong LowestVcn;
-            public INodeReference FileReferenceNumber;
-            public ushort Instance;
-            public fixed ushort AlignmentOrReserved[3];
-        };
-
-        [StructLayout(LayoutKind.Sequential, Pack = 1)]
-        private struct AttributeStandardInformation
-        {
-            public ulong CreationTime;
-            public ulong FileChangeTime;
-            public ulong MftChangeTime;
-            public ulong LastAccessTime;
-            public uint FileAttributes;       /* READ_ONLY=0x01, HIDDEN=0x02, SYSTEM=0x04, VOLUME_ID=0x08, ARCHIVE=0x20, DEVICE=0x40 */
-            public uint MaximumVersions;
-            public uint VersionNumber;
-            public uint ClassId;
-            public uint OwnerId;                        // NTFS 3.0 only
-            public uint SecurityId;                     // NTFS 3.0 only
-            public ulong QuotaCharge;                // NTFS 3.0 only
-            public ulong Usn;                              // NTFS 3.0 only
-        };
 
         [StructLayout(LayoutKind.Sequential, Pack = 1)]
         private unsafe struct BootSector
@@ -288,12 +242,10 @@ namespace System.IO.Filesystem.Ntfs
         /// </summary>
         private sealed class FragmentWrapper : IFragment
         {
-            private readonly StreamWrapper _owner;
-            private Fragment _fragment;
+            private readonly Fragment _fragment;
 
-            public FragmentWrapper(StreamWrapper owner, Fragment fragment)
+            public FragmentWrapper(Fragment fragment)
             {
-                _owner = owner;
                 _fragment = fragment;
             }
 
@@ -312,29 +264,28 @@ namespace System.IO.Filesystem.Ntfs
         private sealed class NodeWrapper : INode
         {
             private readonly NtfsReader _reader;
-            private Node _node;
+            private readonly ChildEntry _entry;
             private IList<IStream>? _streamView;
 
-            public NodeWrapper(NtfsReader reader, uint nodeIndex, Node node)
+            public NodeWrapper(NtfsReader reader, ChildEntry entry)
             {
                 _reader = reader;
-                NodeIndex = nodeIndex;
-                _node = node;
+                _entry = entry;
             }
 
-            public Attributes Attributes => _node.Attributes;
+            public Attributes Attributes => _reader._nodes[NodeIndex].Attributes;
 
-            public string FullName => _reader.GetLinkFullName(NodeIndex, _node.ParentNodeIndex, _node.NameIndex);
+            public string FullName => _reader.GetLinkFullName(NodeIndex, _entry.ParentNodeIndex, _entry.NameIndex);
 
-            public string? Name => _reader.GetNameFromIndex(_node.NameIndex);
-            public uint NodeIndex { get; }
+            public string? Name => _reader.GetNameFromIndex(_entry.NameIndex);
+            public uint NodeIndex => _entry.NodeIndex;
 
-            public uint ParentNodeIndex => _node.ParentNodeIndex;
-            public ulong Size => _node.Size;
+            public uint ParentNodeIndex => _entry.ParentNodeIndex;
+            public ulong Size => _reader._nodes[NodeIndex].Size;
 
             public IList<IStream>? Streams {
                 get {
-                    if (_reader._streams == null)
+                    if (_reader._streamOffsets == null)
                     {
                         throw new NotSupportedException("The streams haven't been retrieved. Make sure to use the proper RetrieveMode.");
                     }
@@ -344,16 +295,12 @@ namespace System.IO.Filesystem.Ntfs
                         return _streamView;
                     }
 
-                    var streams = _reader._streams[NodeIndex];
-                    if (streams == null)
+                    var start = _reader._streamOffsets[NodeIndex];
+                    var count = _reader._streamOffsets[NodeIndex + 1] - start;
+                    var newStreams = new IStream[count];
+                    for (var i = 0; i < count; ++i)
                     {
-                        return null;
-                    }
-
-                    var newStreams = new IStream[streams.Length];
-                    for (var i = 0; i < streams.Length; ++i)
-                    {
-                        newStreams[i] = new StreamWrapper(_reader, this, i);
+                        newStreams[i] = new StreamWrapper(_reader, start + i);
                     }
 
                     var view = Array.AsReadOnly(newStreams);
@@ -385,9 +332,10 @@ namespace System.IO.Filesystem.Ntfs
             #endregion INode Members
         }
 
+        private readonly record struct RetainedStream(ulong Size, int NameIndex, int FragmentStart, int FragmentCount);
+
         private sealed class Stream
         {
-            public ulong Clusters;                      // Total number of clusters.
             public int NameIndex;
             public ulong Size;                          // Total number of bytes.
             public AttributeType Type;
@@ -410,26 +358,21 @@ namespace System.IO.Filesystem.Ntfs
         /// </summary>
         private sealed class StreamWrapper : IStream
         {
-            private readonly NodeWrapper _parentNode;
             private readonly NtfsReader _reader;
             private readonly int _streamIndex;
             private IList<IFragment>? _fragmentView;
 
-            public StreamWrapper(NtfsReader reader, NodeWrapper parentNode, int streamIndex)
+            public StreamWrapper(NtfsReader reader, int streamIndex)
             {
                 _reader = reader;
-                _parentNode = parentNode;
                 _streamIndex = streamIndex;
             }
 
             #region IStream Members
 
-            private IReadOnlyList<Fragment>? RetainedFragments =>
-                (_reader._retrieveMode & RetrieveMode.Fragments) != 0
-                    ? _reader._streams![_parentNode.NodeIndex][_streamIndex].RetainedFragments
-                    : null;
+            private RetainedStream Metadata => _reader._retainedStreams[_streamIndex];
 
-            public int FragmentCount => RetainedFragments?.Count ?? 0;
+            public int FragmentCount => Metadata.FragmentCount;
 
             public IList<IFragment>? Fragments {
                 get {
@@ -438,17 +381,16 @@ namespace System.IO.Filesystem.Ntfs
                         return _fragmentView;
                     }
 
-                    var fragments = RetainedFragments;
-
-                    if (fragments == null || fragments.Count == 0)
+                    var metadata = Metadata;
+                    if (metadata.FragmentCount == 0)
                     {
                         return null;
                     }
 
-                    var newFragments = new IFragment[fragments.Count];
-                    for (var i = 0; i < fragments.Count; i++)
+                    var newFragments = new IFragment[metadata.FragmentCount];
+                    for (var i = 0; i < newFragments.Length; i++)
                     {
-                        newFragments[i] = new FragmentWrapper(this, fragments[i]);
+                        newFragments[i] = new FragmentWrapper(_reader._retainedFragments[metadata.FragmentStart + i]);
                     }
 
                     var view = Array.AsReadOnly(newFragments);
@@ -457,9 +399,9 @@ namespace System.IO.Filesystem.Ntfs
                 }
             }
 
-            public string? Name => _reader.GetNameFromIndex(_reader._streams![_parentNode.NodeIndex][_streamIndex].NameIndex);
+            public string? Name => _reader.GetNameFromIndex(Metadata.NameIndex);
 
-            public ulong Size => _reader._streams![_parentNode.NodeIndex][_streamIndex].Size;
+            public ulong Size => Metadata.Size;
 
             #endregion IStream Members
         }
@@ -490,7 +432,9 @@ namespace System.IO.Filesystem.Ntfs
         private byte[]? _bitmapData;
         private readonly DiskInfoWrapper _diskInfo;
         private NtfsTimestamps?[]? _standardInformations;
-        private Stream[][]? _streams;
+        private int[]? _streamOffsets;
+        private RetainedStream[] _retainedStreams = [];
+        private Fragment[] _retainedFragments = [];
         private IVolumeReader? _volumeReader;
         private string?[] _fullPathCache = [];
         private uint[] _childOffsets = [];
@@ -980,6 +924,12 @@ namespace System.IO.Filesystem.Ntfs
 
             if (isMftNode || (_retrieveMode & RetrieveMode.Fragments) == RetrieveMode.Fragments)
             {
+                // The MFT mapping is searched by VCN. Its extents must append contiguously,
+                // including extensions resolved during bootstrap; data-run lengths are positive.
+                if (isMftNode && attribute.AttributeType is AttributeType.AttributeData or AttributeType.AttributeBitmap)
+                {
+                    ValidateMftFragmentExtent(stream.RetainedFragments, nonResidentAttribute.StartingVcn);
+                }
                 ProcessFragments(stream, runData, nonResidentAttribute.StartingVcn);
             }
         }
@@ -1035,8 +985,16 @@ namespace System.IO.Filesystem.Ntfs
                 linksByNode.Add(nodeIndex, links);
             }
 
-            var existing = links.FindIndex(value => value.ParentNodeIndex == link.ParentNodeIndex &&
-                value.NameIndex == link.NameIndex);
+            var existing = -1;
+            for (var index = 0; index < links.Count; index++)
+            {
+                if (links[index].ParentNodeIndex == link.ParentNodeIndex &&
+                    links[index].NameIndex == link.NameIndex)
+                {
+                    existing = index;
+                    break;
+                }
+            }
             if (existing < 0)
             {
                 links.Add(link);
@@ -1093,9 +1051,15 @@ namespace System.IO.Filesystem.Ntfs
             int streamNameIndex,
             ulong size)
         {
-            var stream = streams.Find(existing =>
-                existing.Type == streamType && existing.NameIndex == streamNameIndex
-            );
+            Stream? stream = null;
+            foreach (var existing in streams)
+            {
+                if (existing.Type == streamType && existing.NameIndex == streamNameIndex)
+                {
+                    stream = existing;
+                    break;
+                }
+            }
 
             if (stream == null)
             {
@@ -1150,6 +1114,41 @@ namespace System.IO.Filesystem.Ntfs
         /// <summary>
         /// Process validated data runs and record their physical or sparse fragments.
         /// </summary>
+        // Both metadata enumeration and non-resident reads interpret the same run encoding.
+        private static bool TryReadDataRun(
+            ReadOnlySpan<byte> runData, ref int index, ref long lcn, ref ulong vcn, out Fragment fragment)
+        {
+            var header = runData[index++];
+            if (header == 0)
+            {
+                fragment = default;
+                return false;
+            }
+
+            var runOffsetSize = header >> 4;
+            var runLength = ProcessRunLength(runData, header & 0x0F, ref index);
+            var runOffset = ProcessRunOffset(runData, runOffsetSize, ref index);
+            try
+            {
+                vcn = checked(vcn + runLength);
+                if (runOffsetSize != 0)
+                {
+                    lcn = checked(lcn + runOffset);
+                    if (lcn < 0)
+                    {
+                        throw new NtfsException("A data-run resolves to a negative logical cluster number.");
+                    }
+                }
+            }
+            catch (OverflowException exception)
+            {
+                throw new NtfsException("A data-run exceeds the supported NTFS address range.", exception);
+            }
+
+            fragment = new Fragment(runOffsetSize == 0 ? VIRTUAL_FRAGMENT : checked((ulong)lcn), vcn);
+            return true;
+        }
+
         private static void ProcessFragments(
             Stream stream,
             ReadOnlySpan<byte> runData,
@@ -1158,51 +1157,38 @@ namespace System.IO.Filesystem.Ntfs
             var index = 0;
             var lcn = 0L;
             var vcn = startingVcn;
-            var sawTerminator = false;
 
             while (index < runData.Length)
             {
-                var header = runData[index++];
-                if (header == 0)
+                if (!TryReadDataRun(runData, ref index, ref lcn, ref vcn, out var fragment))
                 {
-                    sawTerminator = true;
-                    break;
+                    return;
                 }
 
-                var runLengthSize = header & 0x0F;
-                var runOffsetSize = header >> 4;
-                var runLength = ProcessRunLength(runData, runLengthSize, ref index);
-                var runOffset = ProcessRunOffset(runData, runOffsetSize, ref index);
-
-                try
-                {
-                    vcn = checked(vcn + runLength);
-                    if (runOffsetSize != 0)
-                    {
-                        lcn = checked(lcn + runOffset);
-                        if (lcn < 0)
-                        {
-                            throw new NtfsException("A data-run resolves to a negative logical cluster number.");
-                        }
-
-                        stream.Clusters = checked(stream.Clusters + runLength);
-                    }
-                }
-                catch (OverflowException exception)
-                {
-                    throw new NtfsException("A data-run exceeds the supported NTFS address range.", exception);
-                }
-
-                stream.Fragments.Add(new Fragment(
-                    runOffsetSize == 0 ? VIRTUAL_FRAGMENT : checked((ulong)lcn),
-                    vcn
-                ));
+                stream.Fragments.Add(fragment);
             }
 
-            if (!sawTerminator)
+            throw new NtfsException("The data-run array is not terminated within the attribute.");
+        }
+
+        private void RetainStreams(uint nodeIndex, List<Stream> source,
+            List<RetainedStream> streams, List<Fragment> fragments)
+        {
+            var start = streams.Count;
+            foreach (var stream in source)
             {
-                throw new NtfsException("The data-run array is not terminated within the attribute.");
+                if (stream.Type != AttributeType.AttributeData)
+                {
+                    continue;
+                }
+                var fragmentStart = fragments.Count;
+                if ((_retrieveMode & RetrieveMode.Fragments) != 0 && stream.RetainedFragments is { } retained)
+                {
+                    fragments.AddRange(retained);
+                }
+                streams.Add(new RetainedStream(stream.Size, stream.NameIndex, fragmentStart, fragments.Count - fragmentStart));
             }
+            _streamOffsets![nodeIndex + 1] = streams.Count - start;
         }
 
         /// <summary>
@@ -1228,12 +1214,13 @@ namespace System.IO.Filesystem.Ntfs
                 FixupRawMftdata(mftRecord);
 
                 var mftStreams = new List<Stream>();
+                var attributeListReferences = new List<AttributeListReference>();
                 if ((_retrieveMode & RetrieveMode.StandardInformations) == RetrieveMode.StandardInformations)
                 {
                     _standardInformations = new NtfsTimestamps?[1];
                 }
 
-                if (!ProcessMftRecord(mftRecord, 0, out var mftNode, mftStreams, true, out var mftAttributeListReferences))
+                if (!ProcessMftRecord(mftRecord, 0, out var mftNode, mftStreams, true, attributeListReferences))
                 {
                     throw new NtfsException("Cannot interpret the $MFT record.");
                 }
@@ -1243,7 +1230,7 @@ namespace System.IO.Filesystem.Ntfs
                 ResolveAttributeListReferences(
                     ref mftNode,
                     0,
-                    mftAttributeListReferences,
+                    attributeListReferences,
                     mftStreams,
                     true,
                     dataStream
@@ -1277,10 +1264,14 @@ namespace System.IO.Filesystem.Ntfs
                     _standardInformations[0] = mftRecordInformation;
                 }
 
+                List<RetainedStream>? retainedStreams = null;
+                List<Fragment>? retainedFragments = null;
                 if ((_retrieveMode & RetrieveMode.Streams) == RetrieveMode.Streams)
                 {
-                    _streams = new Stream[maxInode][];
-                    _streams[0] = mftStreams.FindAll(stream => stream.Type == AttributeType.AttributeData).ToArray();
+                    _streamOffsets = new int[checked(maxInode + 1)];
+                    retainedStreams = [];
+                    retainedFragments = [];
+                    RetainStreams(0, mftStreams, retainedStreams, retainedFragments);
                 }
 
                 ulong blockStart = 0;
@@ -1289,6 +1280,7 @@ namespace System.IO.Filesystem.Ntfs
                 var stopwatch = Stopwatch.StartNew();
                 ulong totalBytesRead = 0;
 
+                List<Stream>? streams = (_retrieveMode & RetrieveMode.Streams) != 0 ? [] : null;
                 foreach (var nodeIndex in EnumerateOccupiedNodes(_bitmapData, maxInode))
                 {
                     if (nodeIndex == 0)
@@ -1317,13 +1309,9 @@ namespace System.IO.Filesystem.Ntfs
                     {
                         FixupRawMftdata(record);
 
-                        List<Stream>? streams = null;
-                        if ((_retrieveMode & RetrieveMode.Streams) == RetrieveMode.Streams)
-                        {
-                            streams = [];
-                        }
+                        streams?.Clear();
 
-                        if (!ProcessMftRecord(record, nodeIndex, out var newNode, streams, false, out var attributeListReferences))
+                        if (!ProcessMftRecord(record, nodeIndex, out var newNode, streams, false, attributeListReferences))
                         {
                             continue;
                         }
@@ -1339,13 +1327,23 @@ namespace System.IO.Filesystem.Ntfs
                         nodes[nodeIndex] = newNode;
                         if (streams != null)
                         {
-                            _streams![nodeIndex] = streams.ToArray();
+                            RetainStreams(nodeIndex, streams, retainedStreams!, retainedFragments!);
                         }
                     }
                     catch (NtfsException exception) when (nodeIndex != ROOT_DIRECTORY && exception is not MftMappingException)
                     {
                         OmitRecord(nodes, nodeIndex, exception);
                     }
+                }
+
+                if (retainedStreams != null)
+                {
+                    for (var index = 1; index < _streamOffsets!.Length; index++)
+                    {
+                        _streamOffsets[index] = checked(_streamOffsets[index] + _streamOffsets[index - 1]);
+                    }
+                    _retainedStreams = retainedStreams.ToArray();
+                    _retainedFragments = retainedFragments!.ToArray();
                 }
 
                 stopwatch.Stop();
@@ -1376,10 +1374,10 @@ namespace System.IO.Filesystem.Ntfs
             out Node node,
             List<Stream>? streams,
             bool isMftNode,
-            out List<AttributeListReference> attributeListReferences)
+            List<AttributeListReference> attributeListReferences)
         {
             node = default;
-            attributeListReferences = [];
+            attributeListReferences.Clear();
             var fileRecordHeader = ReadStruct<FileRecordHeader>(record, "The MFT record header");
             if (fileRecordHeader.RecordHeader.Type != RecordType.File || (fileRecordHeader.Flags & 1) == 0)
             {
@@ -1461,39 +1459,17 @@ namespace System.IO.Filesystem.Ntfs
             {
                 while (index < runData.Length)
                 {
-                    var header = runData[index++];
-                    if (header == 0)
+                    var previousVcn = vcn;
+                    if (!TryReadDataRun(runData, ref index, ref lcn, ref vcn, out var fragment))
                     {
                         sawTerminator = true;
                         break;
                     }
 
-                    var runLength = ProcessRunLength(runData, header & 0x0F, ref index);
-                    var runOffsetSize = header >> 4;
-                    var runOffset = ProcessRunOffset(runData, runOffsetSize, ref index);
-                    var extentOffset = CheckedMultiply(vcn, bytesPerCluster, "The non-resident extent offset");
-                    var extentLength = CheckedMultiply(runLength, bytesPerCluster, "The non-resident extent length");
+                    var extentOffset = CheckedMultiply(previousVcn, bytesPerCluster, "The non-resident extent offset");
+                    var extentLength = CheckedMultiply(vcn - previousVcn, bytesPerCluster, "The non-resident extent length");
                     var extentEnd = CheckedAdd(extentOffset, extentLength, "The non-resident extent end");
-                    vcn = checked(vcn + runLength);
-
-                    if (runOffsetSize != 0)
-                    {
-                        try
-                        {
-                            lcn = checked(lcn + runOffset);
-                        }
-                        catch (OverflowException exception)
-                        {
-                            throw new NtfsException("A non-resident data run exceeds the supported address range.", exception);
-                        }
-
-                        if (lcn < 0)
-                        {
-                            throw new NtfsException("A non-resident data run resolves to a negative logical cluster number.");
-                        }
-                    }
-
-                    if (runOffsetSize == 0 || offset >= extentEnd || requestedEnd <= extentOffset)
+                    if (fragment.Lcn == VIRTUAL_FRAGMENT || offset >= extentEnd || requestedEnd <= extentOffset)
                     {
                         continue;
                     }
@@ -1520,9 +1496,42 @@ namespace System.IO.Filesystem.Ntfs
             return buffer;
         }
 
+        internal static void ValidateMftFragmentExtent(IReadOnlyList<Fragment>? fragments, ulong startingVcn)
+        {
+            var expectedVcn = fragments is { Count: > 0 } ? fragments[^1].NextVcn : 0UL;
+            if (startingVcn != expectedVcn)
+            {
+                throw new NtfsException("The $MFT data stream contains a non-contiguous fragment extent.");
+            }
+        }
+
+        // Find the first fragment whose exclusive end VCN exceeds the requested VCN.
+        // Extents are validated as they are appended; individual data runs have positive lengths.
+        private static void SeekMftFragment(List<Fragment> fragments, ulong vcn, ref MftReadCursor cursor)
+        {
+            var low = 0;
+            var high = fragments.Count;
+            while (low < high)
+            {
+                var mid = low + (high - low) / 2;
+                if (fragments[mid].NextVcn <= vcn)
+                {
+                    low = mid + 1;
+                }
+                else
+                {
+                    high = mid;
+                }
+            }
+
+            cursor.FragmentIndex = low;
+            cursor.Vcn = low == 0 ? 0 : fragments[low - 1].NextVcn;
+        }
+
         /// <summary>
         /// Read a logical byte range in the MFT, including ranges spanning physical fragments.
-        /// The cursor is retained for forward sequential reads; independent reads start at zero.
+        /// Fragments must be ordered, contiguous logical extents. A fresh cursor uses binary
+        /// search for independent reads; a retained cursor advances sequentially.
         /// </summary>
         internal static void ReadMftRange(
             IVolumeReader source,
@@ -1536,6 +1545,13 @@ namespace System.IO.Filesystem.Ntfs
             if (offset > streamSize || (ulong)destination.Length > streamSize - offset)
             {
                 throw new NtfsException("The requested range exceeds the $MFT data stream.");
+            }
+
+            if (!destination.IsEmpty && cursor.FragmentIndex == 0 && cursor.Vcn == 0 &&
+                fragments.Count > 1 && bytesPerCluster != 0 &&
+                offset / bytesPerCluster >= fragments[0].NextVcn)
+            {
+                SeekMftFragment(fragments, offset / bytesPerCluster, ref cursor);
             }
 
             while (!destination.IsEmpty)

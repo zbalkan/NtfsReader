@@ -208,16 +208,13 @@ namespace System.IO.Filesystem.Ntfs
         private void BuildHierarchyIndexes()
         {
             _fullPathCache = new string?[_nodes.Length];
-            foreach (var links in _fileNameLinks.Values)
-            {
-                RemoveDosAliases(links);
-            }
 
-            var childCounts = new uint[_nodes.Length];
+            _childOffsets = new uint[_nodes.Length + 1];
             _childLookup = new Dictionary<ChildKey, ChildEntry>(ChildKeyComparer.Instance);
             foreach (var entry in EnumerateLinks())
             {
-                childCounts[entry.ParentNodeIndex] = checked(childCounts[entry.ParentNodeIndex] + 1);
+                var offsetIndex = checked(entry.ParentNodeIndex + 1);
+                _childOffsets[offsetIndex] = checked(_childOffsets[offsetIndex] + 1);
                 var key = new ChildKey(entry.ParentNodeIndex, GetNameFromIndex(entry.NameIndex)!);
                 if (_childLookup.TryAdd(key, entry))
                 {
@@ -240,18 +237,22 @@ namespace System.IO.Filesystem.Ntfs
                 }
             }
 
-            _childOffsets = new uint[_nodes.Length + 1];
-            for (var i = 0; i < childCounts.Length; i++)
+            for (var i = 1; i < _childOffsets.Length; i++)
             {
-                _childOffsets[i + 1] = checked(_childOffsets[i] + childCounts[i]);
+                _childOffsets[i] = checked(_childOffsets[i] + _childOffsets[i - 1]);
             }
 
             _children = new ChildEntry[_childOffsets[^1]];
-            var nextChild = (uint[])_childOffsets.Clone();
             foreach (var entry in EnumerateLinks())
             {
-                _children[nextChild[entry.ParentNodeIndex]++] = entry;
+                _children[_childOffsets[entry.ParentNodeIndex]++] = entry;
             }
+            // The write cursors now contain each directory's end; restore its start offsets.
+            for (var i = _childOffsets.Length - 1; i > 0; i--)
+            {
+                _childOffsets[i] = _childOffsets[i - 1];
+            }
+            _childOffsets[0] = 0;
         }
 
         private bool TryResolveRootPath(string rootPath, out ChildEntry entry)
@@ -293,17 +294,29 @@ namespace System.IO.Filesystem.Ntfs
 
         private IEnumerable<ChildEntry> EnumerateSubtree(ChildEntry rootEntry)
         {
-            var pending = new Stack<ChildEntry>();
-            pending.Push(rootEntry);
-            while (pending.Count > 0)
+            yield return rootEntry;
+            var pending = new Stack<(uint Next, uint End)>();
+            var rootStart = _childOffsets[rootEntry.NodeIndex];
+            var rootEnd = _childOffsets[rootEntry.NodeIndex + 1];
+            if (rootStart < rootEnd)
             {
-                var entry = pending.Pop();
-                yield return entry;
-                var nodeIndex = entry.NodeIndex;
+                pending.Push((rootStart, rootEnd));
+            }
 
-                for (var i = _childOffsets[nodeIndex + 1]; i > _childOffsets[nodeIndex]; i--)
+            while (pending.TryPop(out var frame))
+            {
+                var entry = _children[frame.Next++];
+                if (frame.Next < frame.End)
                 {
-                    pending.Push(_children[i - 1]);
+                    pending.Push(frame);
+                }
+                yield return entry;
+
+                var start = _childOffsets[entry.NodeIndex];
+                var end = _childOffsets[entry.NodeIndex + 1];
+                if (start < end)
+                {
+                    pending.Push((start, end));
                 }
             }
         }
