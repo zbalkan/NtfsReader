@@ -1150,6 +1150,41 @@ namespace System.IO.Filesystem.Ntfs
         /// <summary>
         /// Process validated data runs and record their physical or sparse fragments.
         /// </summary>
+        // Both metadata enumeration and non-resident reads interpret the same run encoding.
+        private static bool TryReadDataRun(
+            ReadOnlySpan<byte> runData, ref int index, ref long lcn, ref ulong vcn, out Fragment fragment)
+        {
+            var header = runData[index++];
+            if (header == 0)
+            {
+                fragment = default;
+                return false;
+            }
+
+            var runOffsetSize = header >> 4;
+            var runLength = ProcessRunLength(runData, header & 0x0F, ref index);
+            var runOffset = ProcessRunOffset(runData, runOffsetSize, ref index);
+            try
+            {
+                vcn = checked(vcn + runLength);
+                if (runOffsetSize != 0)
+                {
+                    lcn = checked(lcn + runOffset);
+                    if (lcn < 0)
+                    {
+                        throw new NtfsException("A data-run resolves to a negative logical cluster number.");
+                    }
+                }
+            }
+            catch (OverflowException exception)
+            {
+                throw new NtfsException("A data-run exceeds the supported NTFS address range.", exception);
+            }
+
+            fragment = new Fragment(runOffsetSize == 0 ? VIRTUAL_FRAGMENT : checked((ulong)lcn), vcn);
+            return true;
+        }
+
         private static void ProcessFragments(
             Stream stream,
             ReadOnlySpan<byte> runData,
@@ -1158,51 +1193,31 @@ namespace System.IO.Filesystem.Ntfs
             var index = 0;
             var lcn = 0L;
             var vcn = startingVcn;
-            var sawTerminator = false;
 
             while (index < runData.Length)
             {
-                var header = runData[index++];
-                if (header == 0)
+                var previousVcn = vcn;
+                if (!TryReadDataRun(runData, ref index, ref lcn, ref vcn, out var fragment))
                 {
-                    sawTerminator = true;
-                    break;
+                    return;
                 }
 
-                var runLengthSize = header & 0x0F;
-                var runOffsetSize = header >> 4;
-                var runLength = ProcessRunLength(runData, runLengthSize, ref index);
-                var runOffset = ProcessRunOffset(runData, runOffsetSize, ref index);
-
-                try
+                if (fragment.Lcn != VIRTUAL_FRAGMENT)
                 {
-                    vcn = checked(vcn + runLength);
-                    if (runOffsetSize != 0)
+                    try
                     {
-                        lcn = checked(lcn + runOffset);
-                        if (lcn < 0)
-                        {
-                            throw new NtfsException("A data-run resolves to a negative logical cluster number.");
-                        }
-
-                        stream.Clusters = checked(stream.Clusters + runLength);
+                        stream.Clusters = checked(stream.Clusters + (vcn - previousVcn));
+                    }
+                    catch (OverflowException exception)
+                    {
+                        throw new NtfsException("A data-run exceeds the supported NTFS address range.", exception);
                     }
                 }
-                catch (OverflowException exception)
-                {
-                    throw new NtfsException("A data-run exceeds the supported NTFS address range.", exception);
-                }
 
-                stream.Fragments.Add(new Fragment(
-                    runOffsetSize == 0 ? VIRTUAL_FRAGMENT : checked((ulong)lcn),
-                    vcn
-                ));
+                stream.Fragments.Add(fragment);
             }
 
-            if (!sawTerminator)
-            {
-                throw new NtfsException("The data-run array is not terminated within the attribute.");
-            }
+            throw new NtfsException("The data-run array is not terminated within the attribute.");
         }
 
         /// <summary>
@@ -1461,39 +1476,17 @@ namespace System.IO.Filesystem.Ntfs
             {
                 while (index < runData.Length)
                 {
-                    var header = runData[index++];
-                    if (header == 0)
+                    var previousVcn = vcn;
+                    if (!TryReadDataRun(runData, ref index, ref lcn, ref vcn, out var fragment))
                     {
                         sawTerminator = true;
                         break;
                     }
 
-                    var runLength = ProcessRunLength(runData, header & 0x0F, ref index);
-                    var runOffsetSize = header >> 4;
-                    var runOffset = ProcessRunOffset(runData, runOffsetSize, ref index);
-                    var extentOffset = CheckedMultiply(vcn, bytesPerCluster, "The non-resident extent offset");
-                    var extentLength = CheckedMultiply(runLength, bytesPerCluster, "The non-resident extent length");
+                    var extentOffset = CheckedMultiply(previousVcn, bytesPerCluster, "The non-resident extent offset");
+                    var extentLength = CheckedMultiply(vcn - previousVcn, bytesPerCluster, "The non-resident extent length");
                     var extentEnd = CheckedAdd(extentOffset, extentLength, "The non-resident extent end");
-                    vcn = checked(vcn + runLength);
-
-                    if (runOffsetSize != 0)
-                    {
-                        try
-                        {
-                            lcn = checked(lcn + runOffset);
-                        }
-                        catch (OverflowException exception)
-                        {
-                            throw new NtfsException("A non-resident data run exceeds the supported address range.", exception);
-                        }
-
-                        if (lcn < 0)
-                        {
-                            throw new NtfsException("A non-resident data run resolves to a negative logical cluster number.");
-                        }
-                    }
-
-                    if (runOffsetSize == 0 || offset >= extentEnd || requestedEnd <= extentOffset)
+                    if (fragment.Lcn == VIRTUAL_FRAGMENT || offset >= extentEnd || requestedEnd <= extentOffset)
                     {
                         continue;
                     }
