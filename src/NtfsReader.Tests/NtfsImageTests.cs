@@ -213,6 +213,43 @@ public sealed class NtfsImageTests
     }
 
     [TestMethod]
+    [DataRow(ScanErrorMode.Strict)]
+    [DataRow(ScanErrorMode.Tolerant)]
+    public void ScanStopsWhenItIsCancelled(ScanErrorMode scanErrorMode)
+    {
+        var path = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            Assert.Inconclusive("Set NTFSREADER_TEST_IMAGE to a generated fixture.");
+        }
+
+        Assert.IsNotNull(path);
+        using var cancellation = new CancellationTokenSource();
+        var source = new CancellingReader(path, cancellation);
+
+        Assert.ThrowsExactly<OperationCanceledException>(() =>
+        {
+            using var reader = new Reader(source, "C:", RetrieveMode.All, scanErrorMode, cancellation.Token);
+        });
+        Assert.IsTrue(source.Disposed);
+    }
+
+    // Cancel the scan while it reads the volume.
+    private sealed class CancellingReader(string path, CancellationTokenSource cancellation) : IVolumeReader
+    {
+        private readonly ImageVolumeReader _source = new(path);
+        public bool Disposed => _source.Disposed;
+
+        public void ReadExactly(Span<byte> destination, ulong offset)
+        {
+            _source.ReadExactly(destination, offset);
+            cancellation.Cancel();
+        }
+
+        public void Dispose() => _source.Dispose();
+    }
+
+    [TestMethod]
     public void MftBitmapContainsAllocationBitsAndReturnsIndependentCopies()
     {
         using var reader = OpenImage(RetrieveMode.Minimal);
@@ -334,6 +371,88 @@ public sealed class NtfsImageTests
         Assert.AreEqual(0, reader.GetNodes(@"C:\a.txt").Count);
         Assert.AreEqual(0, reader.GetNodes(@"C:\b.txt").Count);
         AssertFile(reader, @"C:\resident.txt", 12UL, RetrieveMode.All);
+    }
+
+    [TestMethod]
+    public void TolerantScanKeepsTheLaterRecordOfAReplacedFile()
+    {
+        var path = LinksImagePath();
+        using var original = new Reader(new ImageVolumeReader(path), "C:", RetrieveMode.All);
+        var earlier = original.GetNodes(@"C:\README").Single();
+        var later = original.GetNodes(@"C:\Readme").Single();
+        Assert.IsTrue(earlier.NodeIndex < later.NodeIndex);
+
+        // The first file was deleted after its record was read, and the second one got its name.
+        var source = new RenamedRecordReader(path, "Readme", "README");
+        using var reader = new Reader(source, "C:", RetrieveMode.All, ScanErrorMode.Tolerant);
+
+        Assert.IsTrue(source.RecordObserved);
+        Assert.IsFalse(reader.IsComplete);
+        Assert.AreEqual(earlier.NodeIndex, reader.Skipped.Single().NodeIndex);
+        Assert.AreEqual(later.NodeIndex, reader.GetNodes(@"C:\README").Single().NodeIndex);
+        AssertFile(reader, @"C:\resident.txt", 12UL, RetrieveMode.All);
+    }
+
+    [TestMethod]
+    public void TolerantScanOmitsTheContentOfAReplacedDirectory()
+    {
+        var path = LinksImagePath();
+        using var original = new Reader(new ImageVolumeReader(path), "C:", RetrieveMode.All);
+        var directory = original.GetNodes(@"C:\Other").Single(node => node.Name == "Other");
+        var linkedFile = original.GetNodes(@"C:\Other\c.txt").Single();
+        Assert.IsTrue(directory.NodeIndex < linkedFile.NodeIndex);
+
+        // The linked file now has the name of the directory that still contains one of its links.
+        using var reader = new Reader(new RenamedRecordReader(path, "a.txt", "Other"), "C:", RetrieveMode.All,
+            ScanErrorMode.Tolerant);
+
+        CollectionAssert.AreEquivalent(new[] { directory.NodeIndex, linkedFile.NodeIndex },
+            reader.Skipped.Select(issue => issue.NodeIndex).ToArray());
+        Assert.AreEqual(0, reader.GetNodes(@"C:\Other").Count);
+        AssertFile(reader, @"C:\resident.txt", 12UL, RetrieveMode.All);
+    }
+
+    [TestMethod]
+    public void StrictScanRejectsADuplicateName()
+    {
+        var path = LinksImagePath();
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+        {
+            using var reader = new Reader(new RenamedRecordReader(path, "Readme", "README"), "C:", RetrieveMode.All);
+        });
+    }
+
+    private static string LinksImagePath()
+    {
+        var baseline = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
+        if (string.IsNullOrWhiteSpace(baseline))
+        {
+            Assert.Inconclusive("Set NTFSREADER_TEST_IMAGE to a generated fixture.");
+        }
+
+        Assert.IsNotNull(baseline);
+        return Path.Combine(Path.GetDirectoryName(Path.GetFullPath(baseline))!, "links", "volume.ntfs");
+    }
+
+    // Simulate a rename between reading two records. The fixture is never modified on disk.
+    private sealed class RenamedRecordReader(string path, string name, string newName) : IVolumeReader
+    {
+        private readonly ImageVolumeReader _source = new(path);
+        private readonly byte[] _name = System.Text.Encoding.Unicode.GetBytes(name);
+        private readonly byte[] _newName = System.Text.Encoding.Unicode.GetBytes(newName);
+        public bool RecordObserved { get; private set; }
+
+        public void ReadExactly(Span<byte> destination, ulong offset)
+        {
+            _source.ReadExactly(destination, offset);
+            for (var index = destination.IndexOf(_name); index >= 0; index = destination.IndexOf(_name))
+            {
+                _newName.CopyTo(destination[index..]);
+                RecordObserved = true;
+            }
+        }
+
+        public void Dispose() => _source.Dispose();
     }
 
     private static Reader OpenImage(RetrieveMode mode, ScanErrorMode scanErrorMode = ScanErrorMode.Strict)

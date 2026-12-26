@@ -1208,7 +1208,7 @@ namespace System.IO.Filesystem.Ntfs
         /// <summary>
         /// Begin the process of interpreting MFT data
         /// </summary>
-        private unsafe Node[] ProcessMft()
+        private unsafe Node[] ProcessMft(CancellationToken cancellationToken)
         {
             // 64 KB was optimal for Windows XP; newer systems are happier with 256 KB.
             var recordLength = CheckedByteLength(_diskInfo.BytesPerMftRecord, "The MFT record size");
@@ -1291,6 +1291,7 @@ namespace System.IO.Filesystem.Ntfs
 
                 foreach (var nodeIndex in EnumerateOccupiedNodes(_bitmapData, maxInode))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (nodeIndex == 0)
                     {
                         continue;
