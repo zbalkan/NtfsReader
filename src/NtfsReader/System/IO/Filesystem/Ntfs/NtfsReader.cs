@@ -233,6 +233,22 @@ namespace System.IO.Filesystem.Ntfs
             public ulong Size;
         }
 
+        private struct RetainedNode
+        {
+            public ulong Size;
+            public Attributes Attributes;
+            public int NameIndex;
+            public uint ParentNodeIndex;
+
+            public RetainedNode(Node node)
+            {
+                Size = node.Size;
+                Attributes = node.Attributes;
+                NameIndex = node.NameIndex;
+                ParentNodeIndex = node.ParentNodeIndex;
+            }
+        }
+
         internal readonly record struct FileNameLink(uint ParentNodeIndex, int NameIndex, byte NameType, ushort ParentSequenceNumber = 0);
 
         private readonly record struct AttributeListReference(
@@ -312,10 +328,10 @@ namespace System.IO.Filesystem.Ntfs
         private sealed class NodeWrapper : INode
         {
             private readonly NtfsReader _reader;
-            private Node _node;
+            private RetainedNode _node;
             private IList<IStream>? _streamView;
 
-            public NodeWrapper(NtfsReader reader, uint nodeIndex, Node node)
+            public NodeWrapper(NtfsReader reader, uint nodeIndex, RetainedNode node)
             {
                 _reader = reader;
                 NodeIndex = nodeIndex;
@@ -364,7 +380,7 @@ namespace System.IO.Filesystem.Ntfs
 
             #region INode Members
 
-            public NtfsTimestamps? RawTimestamps => _reader._standardInformations?[NodeIndex];
+            public NtfsTimestamps? RawTimestamps => _reader.GetRawTimestamps(NodeIndex);
 
             private NtfsTimestamps RequireTimestamps()
             {
@@ -483,13 +499,14 @@ namespace System.IO.Filesystem.Ntfs
 
         // Index zero is reserved for absent names and unnamed data streams.
         private readonly List<string> _names = [string.Empty];
-        private readonly Node[] _nodes;
+        private readonly RetainedNode[] _nodes;
         private readonly RetrieveMode _retrieveMode;
         private readonly ScanErrorMode _scanErrorMode;
         private readonly List<ScanIssue> _skipped = [];
         private byte[]? _bitmapData;
         private readonly DiskInfoWrapper _diskInfo;
-        private NtfsTimestamps?[]? _standardInformations;
+        private NtfsTimestamps[]? _standardInformations;
+        private byte[]? _timestampPresence;
         private Stream[][]? _streams;
         private IVolumeReader? _volumeReader;
         private string?[] _fullPathCache = [];
@@ -1071,6 +1088,10 @@ namespace System.IO.Filesystem.Ntfs
             links.RemoveAll(link => link.NameType == 2 && parentsWithRealNames.Contains(link.ParentNodeIndex));
         }
 
+        private NtfsTimestamps? GetRawTimestamps(uint index) =>
+            _standardInformations != null && (_timestampPresence![index >> 3] & (1 << (int)(index & 7))) != 0
+                ? _standardInformations[index] : null;
+
         private void ProcessStandardInformationAttribute(ref Node node, uint nodeIndex, ReadOnlySpan<byte> value)
         {
             SliceChecked(value, 0, 36, "The $STANDARD_INFORMATION value");
@@ -1084,6 +1105,7 @@ namespace System.IO.Filesystem.Ntfs
                     ReadUInt64LittleEndian(value, 16, "The $STANDARD_INFORMATION MFT change time"),
                     ReadUInt64LittleEndian(value, 24, "The $STANDARD_INFORMATION last access time")
                 );
+                _timestampPresence![nodeIndex >> 3] |= (byte)(1 << (int)(nodeIndex & 7));
             }
         }
 
@@ -1230,7 +1252,8 @@ namespace System.IO.Filesystem.Ntfs
                 var mftStreams = new List<Stream>();
                 if ((_retrieveMode & RetrieveMode.StandardInformations) == RetrieveMode.StandardInformations)
                 {
-                    _standardInformations = new NtfsTimestamps?[1];
+                    _standardInformations = new NtfsTimestamps[1];
+                    _timestampPresence = new byte[1];
                 }
 
                 if (!ProcessMftRecord(mftRecord, 0, out var mftNode, mftStreams, true, out var mftAttributeListReferences))
@@ -1273,8 +1296,11 @@ namespace System.IO.Filesystem.Ntfs
                 if ((_retrieveMode & RetrieveMode.StandardInformations) == RetrieveMode.StandardInformations)
                 {
                     var mftRecordInformation = _standardInformations![0];
-                    _standardInformations = new NtfsTimestamps?[maxInode];
+                    var mftTimestampPresent = _timestampPresence![0];
+                    _standardInformations = new NtfsTimestamps[maxInode];
+                    _timestampPresence = new byte[checked((int)(((ulong)maxInode + 7) / 8))];
                     _standardInformations[0] = mftRecordInformation;
+                    _timestampPresence[0] = mftTimestampPresent;
                 }
 
                 if ((_retrieveMode & RetrieveMode.Streams) == RetrieveMode.Streams)

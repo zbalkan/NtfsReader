@@ -27,15 +27,16 @@ namespace System.IO.Filesystem.Ntfs
             if (_standardInformations != null)
             {
                 _standardInformations[nodeIndex] = default;
+                _timestampPresence![nodeIndex >> 3] &= (byte)~(1 << (int)(nodeIndex & 7));
             }
         }
 
         // Resolve directory ancestry once, then validate each file's links against the resolved
         // directories. A failed ancestor cannot leave a seemingly valid descendant path.
-        private void ValidateHierarchy()
+        private void ValidateHierarchy(Node[] nodes)
         {
-            if (_nodes.Length <= ROOT_DIRECTORY || _nodes[ROOT_DIRECTORY].NameIndex == 0 ||
-                (_nodes[ROOT_DIRECTORY].Attributes & Attributes.Directory) == 0)
+            if (nodes.Length <= ROOT_DIRECTORY || nodes[ROOT_DIRECTORY].NameIndex == 0 ||
+                (nodes[ROOT_DIRECTORY].Attributes & Attributes.Directory) == 0)
             {
                 throw new NtfsException("The MFT root directory is missing.");
             }
@@ -45,13 +46,13 @@ namespace System.IO.Filesystem.Ntfs
                 RemoveDosAliases(links);
             }
 
-            var states = new byte[_nodes.Length];
+            var states = new byte[nodes.Length];
             states[ROOT_DIRECTORY] = 2;
             var chain = new List<uint>();
-            for (uint index = 0; index < _nodes.Length; index++)
+            for (uint index = 0; index < nodes.Length; index++)
             {
-                if (states[index] != 0 || _nodes[index].NameIndex == 0 ||
-                    (_nodes[index].Attributes & Attributes.Directory) == 0)
+                if (states[index] != 0 || nodes[index].NameIndex == 0 ||
+                    (nodes[index].Attributes & Attributes.Directory) == 0)
                 {
                     continue;
                 }
@@ -63,11 +64,11 @@ namespace System.IO.Filesystem.Ntfs
                 {
                     states[current] = 1;
                     chain.Add(current);
-                    var node = _nodes[current];
-                    if (!IsValidParent(node.ParentNodeIndex, node.ParentSequenceNumber) ||
+                    var node = nodes[current];
+                    if (!IsValidParent(nodes, node.ParentNodeIndex, node.ParentSequenceNumber) ||
                         (_fileNameLinks.TryGetValue(current, out var directoryLinks) &&
                             directoryLinks.Exists(link => link.ParentNodeIndex != node.ParentNodeIndex ||
-                                !IsValidParent(link.ParentNodeIndex, link.ParentSequenceNumber))))
+                                !IsValidParent(nodes, link.ParentNodeIndex, link.ParentSequenceNumber))))
                     {
                         valid = false;
                         break;
@@ -81,38 +82,38 @@ namespace System.IO.Filesystem.Ntfs
                     states[member] = valid ? (byte)2 : (byte)3;
                     if (!valid)
                     {
-                        OmitRecord(_nodes, member, new NtfsException("Directory ancestry cannot be resolved."));
+                        OmitRecord(nodes, member, new NtfsException("Directory ancestry cannot be resolved."));
                     }
                 }
             }
 
-            for (uint index = 0; index < _nodes.Length; index++)
+            for (uint index = 0; index < nodes.Length; index++)
             {
-                var node = _nodes[index];
+                var node = nodes[index];
                 if (index == ROOT_DIRECTORY || node.NameIndex == 0 || (node.Attributes & Attributes.Directory) != 0)
                 {
                     continue;
                 }
 
-                var valid = IsValidParent(node.ParentNodeIndex, node.ParentSequenceNumber);
+                var valid = IsValidParent(nodes, node.ParentNodeIndex, node.ParentSequenceNumber);
                 if (_fileNameLinks.TryGetValue(index, out var links))
                 {
                     foreach (var link in links)
                     {
-                        valid &= IsValidParent(link.ParentNodeIndex, link.ParentSequenceNumber);
+                        valid &= IsValidParent(nodes, link.ParentNodeIndex, link.ParentSequenceNumber);
                     }
                 }
 
                 if (!valid)
                 {
-                    OmitRecord(_nodes, index, new NtfsException("A filename parent reference is unavailable or stale."));
+                    OmitRecord(nodes, index, new NtfsException("A filename parent reference is unavailable or stale."));
                 }
             }
         }
 
-        private bool IsValidParent(uint parent, ushort sequence) =>
-            parent < _nodes.Length && _nodes[parent].NameIndex != 0 &&
-            (_nodes[parent].Attributes & Attributes.Directory) != 0 &&
-            _nodes[parent].SequenceNumber == sequence;
+        private static bool IsValidParent(Node[] nodes, uint parent, ushort sequence) =>
+            parent < nodes.Length && nodes[parent].NameIndex != 0 &&
+            (nodes[parent].Attributes & Attributes.Directory) != 0 &&
+            nodes[parent].SequenceNumber == sequence;
     }
 }

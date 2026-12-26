@@ -112,6 +112,7 @@ namespace System.IO.Filesystem.Ntfs
         {
             ArgumentNullException.ThrowIfNull(volumeReader);
 
+            Node[] scanNodes;
             using (volumeReader)
             {
                 if (!Enum.IsDefined(scanErrorMode))
@@ -133,7 +134,7 @@ namespace System.IO.Filesystem.Ntfs
                 try
                 {
                     _diskInfo = InitializeDiskInfo();
-                    _nodes = ProcessMft();
+                    scanNodes = ProcessMft();
                 }
                 finally
                 {
@@ -141,7 +142,12 @@ namespace System.IO.Filesystem.Ntfs
                 }
             }
 
-            ValidateHierarchy();
+            ValidateHierarchy(scanNodes);
+            _nodes = new RetainedNode[scanNodes.Length];
+            for (var index = 0; index < scanNodes.Length; index++)
+            {
+                _nodes[index] = new RetainedNode(scanNodes[index]);
+            }
             BuildHierarchyIndexes();
 
             // Cleanup state only used while reading the MFT. Do not force collection in the host process.
