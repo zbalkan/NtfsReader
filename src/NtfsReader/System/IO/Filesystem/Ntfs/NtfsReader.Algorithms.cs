@@ -90,6 +90,19 @@ namespace System.IO.Filesystem.Ntfs
                 return cachedPath;
             }
 
+            // The common case needs only the already cached directory prefix and one result string.
+            // Avoid renting and traversing an ancestor buffer when no ancestor walk is necessary.
+            ref readonly var metadata = ref _nodes[nodeIndex];
+            var immediateParent = metadata.ParentNodeIndex;
+            var parentPath = immediateParent == ROOT_DIRECTORY
+                ? _driveRoot
+                : immediateParent < _nodes.Length ? Volatile.Read(ref _fullPathCache[immediateParent]) : null;
+            if (parentPath != null)
+            {
+                var path = string.Concat(parentPath, "\\", GetNameFromIndex(metadata.NameIndex));
+                return Interlocked.CompareExchange(ref _fullPathCache[nodeIndex], path, null) ?? path;
+            }
+
             var node = nodeIndex;
             var prefix = _driveRoot;
             var pathNodes = ArrayPool<uint>.Shared.Rent(8);
