@@ -22,6 +22,21 @@ public sealed class ScaleQualificationTests
 
         Assert.IsNotNull(path);
         var manifest = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "manifest.tsv");
+        // An identical exported-signature snapshot is required for baseline and candidate.
+        var signatures = typeof(Reader).Assembly.GetExportedTypes()
+            .OrderBy(type => type.FullName, StringComparer.Ordinal)
+            .SelectMany(type => new[] { type.ToString() + " : " + type.BaseType }
+                .Concat(type.GetInterfaces().Select(value => type.FullName + " interface " + value))
+                .Concat(type.GetMembers(System.Reflection.BindingFlags.DeclaredOnly |
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.Static)
+                    .Select(member => type.FullName + " " + member.MemberType + " " + member +
+                        (member is System.Reflection.FieldInfo { IsLiteral: true } field ? " = " + field.GetRawConstantValue() : ""))))
+            .OrderBy(value => value, StringComparer.Ordinal);
+        var apiBytes = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", signatures));
+        Console.WriteLine("API_SHA256 " + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(apiBytes)));
+
+
 
         // Measure the reader and listing independently of the manifest comparison.
         var baselineMemory = GC.GetTotalMemory(forceFullCollection: true);
@@ -39,6 +54,91 @@ public sealed class ScaleQualificationTests
         var listingAllocated = GC.GetTotalAllocatedBytes(precise: true) - listingAllocatedStart;
         var retainedWithListing = GC.GetTotalMemory(forceFullCollection: true) - baselineMemory;
         Assert.AreEqual(0U, reader.GetNodes(@"C:\$MFT").Single().NodeIndex);
+
+        var pathAllocatedStart = GC.GetTotalAllocatedBytes(precise: true);
+        var pathWatch = Stopwatch.StartNew();
+        long firstPathLength = 0;
+        foreach (var node in nodes)
+        {
+            firstPathLength += node.FullName.Length;
+        }
+        pathWatch.Stop();
+        var pathAllocated = GC.GetTotalAllocatedBytes(precise: true) - pathAllocatedStart;
+        var retainedWithPaths = GC.GetTotalMemory(forceFullCollection: true) - baselineMemory;
+
+        var repeatAllocatedStart = GC.GetTotalAllocatedBytes(precise: true);
+        var repeatWatch = Stopwatch.StartNew();
+        long secondPathLength = 0;
+        foreach (var node in nodes)
+        {
+            secondPathLength += node.FullName.Length;
+        }
+        repeatWatch.Stop();
+        var repeatAllocated = GC.GetTotalAllocatedBytes(precise: true) - repeatAllocatedStart;
+        Assert.AreEqual(firstPathLength, secondPathLength);
+
+        var queries = nodes.Where(node => !node.Attributes.HasFlag(Attributes.Directory))
+            .Where((_, index) => index % Math.Max(1, nodes.Count / 1000) == 0)
+            .Select(node => (node.FullName, node.NodeIndex)).Take(1000).ToArray();
+        // Warm the query path before timing repeated lookups; avoid timing assertions.
+        foreach (var query in queries)
+        {
+            var match = reader.GetNodes(query.FullName);
+            Assert.AreEqual(1, match.Count);
+            Assert.AreEqual(query.NodeIndex, match[0].NodeIndex);
+        }
+        const int queryRepetitions = 10;
+        var queryAllocatedStart = GC.GetTotalAllocatedBytes(precise: true);
+        var queryWatch = Stopwatch.StartNew();
+        ulong queryChecksum = 0;
+        for (var repetition = 0; repetition < queryRepetitions; repetition++)
+        {
+            foreach (var query in queries)
+            {
+                var match = reader.GetNodes(query.FullName);
+                queryChecksum += match[0].NodeIndex;
+            }
+        }
+        queryWatch.Stop();
+        var queryAllocated = GC.GetTotalAllocatedBytes(precise: true) - queryAllocatedStart;
+        Assert.AreEqual(queries.Aggregate(0UL, (sum, query) => sum + query.NodeIndex) * queryRepetitions, queryChecksum);
+
+        var metadataAllocatedStart = GC.GetTotalAllocatedBytes(precise: true);
+        var metadataWatch = Stopwatch.StartNew();
+        long streamCount = 0;
+        long fragmentCount = 0;
+        if (mode == RetrieveMode.All)
+        {
+            foreach (var node in nodes)
+            {
+                _ = node.RawTimestamps;
+                if (node.Streams is not { } streams)
+                {
+                    continue;
+                }
+                streamCount += streams.Count;
+                foreach (var stream in streams)
+                {
+                    _ = stream.Name;
+                    _ = stream.Size;
+                    if (stream.Fragments is not { } fragments)
+                    {
+                        continue;
+                    }
+                    fragmentCount += fragments.Count;
+                    foreach (var fragment in fragments)
+                    {
+                        _ = fragment.Lcn;
+                        _ = fragment.NextVcn;
+                    }
+                }
+            }
+        }
+        metadataWatch.Stop();
+        var metadataAllocated = GC.GetTotalAllocatedBytes(precise: true) - metadataAllocatedStart;
+        var retainedWithMetadata = GC.GetTotalMemory(forceFullCollection: true) - baselineMemory;
+        Console.WriteLine(FormattableString.Invariant(
+            $"BENCHMARK mode={mode} entries={nodes.Count} scan_ms={scanWatch.Elapsed.TotalMilliseconds:F3} listing_ms={listingWatch.Elapsed.TotalMilliseconds:F3} path_ms={pathWatch.Elapsed.TotalMilliseconds:F3} repeat_ms={repeatWatch.Elapsed.TotalMilliseconds:F3} query_ms={queryWatch.Elapsed.TotalMilliseconds:F3} query_count={queries.Length * queryRepetitions} metadata_ms={metadataWatch.Elapsed.TotalMilliseconds:F3} scan_allocated={scanAllocated} listing_allocated={listingAllocated} path_allocated={pathAllocated} repeat_allocated={repeatAllocated} query_allocated={queryAllocated} metadata_allocated={metadataAllocated} retained_scan={retained} retained_listing={retainedWithListing} retained_paths={retainedWithPaths} retained_metadata={retainedWithMetadata} stream_count={streamCount} fragment_count={fragmentCount}"));
 
         var expected = new Dictionary<string, (uint Index, bool Directory, ulong Size)>(StringComparer.Ordinal);
         foreach (var line in File.ReadLines(manifest))

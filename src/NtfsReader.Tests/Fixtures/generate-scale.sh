@@ -39,7 +39,7 @@ for start in range(0, count, 500):
     directory.mkdir()
     for i in range(start, min(start + 500, count)):
         with open(directory / f"file{i:07d}.txt", "wb") as file:
-            file.write(b"A" * (i % 31 + 1))
+            file.write(b"A" * (4096 if i % 4 == 0 else i % 31 + 1))
 
 # The manifest is derived from mounted filesystem enumeration and stat, not
 # from the NTFS reader, and includes the actual inode number for every entry.
