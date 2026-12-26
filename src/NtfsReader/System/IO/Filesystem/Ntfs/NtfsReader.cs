@@ -501,28 +501,11 @@ namespace System.IO.Filesystem.Ntfs
             return null;
         }
 
-        private Stream? SearchStream(List<Stream> streams, AttributeType streamType, int streamNameIndex)
-        {
-            //since the number of stream is usually small, we can afford O(n)
-            foreach (var stream in streams)
-            {
-                if (stream.Type == streamType &&
-                    stream.NameIndex == streamNameIndex)
-                {
-                    return stream;
-                }
-            }
-
-            return null;
-        }
-
         #endregion Helpers
 
         #region File Reading Wrappers
 
         private unsafe void ReadFile(byte* buffer, int len, ulong absolutePosition) => ReadFile(buffer, (ulong)len, absolutePosition);
-
-        private unsafe void ReadFile(byte* buffer, uint len, ulong absolutePosition) => ReadFile(buffer, (ulong)len, absolutePosition);
 
         private unsafe void ReadFile(byte* buffer, ulong len, ulong absolutePosition)
         {
@@ -869,7 +852,7 @@ namespace System.IO.Filesystem.Ntfs
                         node.Size = residentAttribute.ValueLength;
                     }
 
-                    if (streams != null && (isMftNode || attribute.AttributeType == AttributeType.AttributeData))
+                    if (streams != null)
                     {
                         _ = GetOrCreateStream(streams, attribute.AttributeType, streamNameIndex, residentAttribute.ValueLength);
                     }
@@ -1077,7 +1060,7 @@ namespace System.IO.Filesystem.Ntfs
         /// <summary>
         /// Process the bitmap data that contains information on inode usage.
         /// </summary>
-        private unsafe byte[] ProcessBitmapData(List<Stream> streams)
+        private byte[] ProcessBitmapData(List<Stream> streams)
         {
             var bitmap = SearchStream(streams, AttributeType.AttributeBitmap) ??
                 throw new NtfsException("The MFT allocation bitmap is missing.");

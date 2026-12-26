@@ -121,13 +121,7 @@ namespace System.IO.Filesystem.Ntfs
 
         private static void WriteUInt16LittleEndian(Span<byte> destination, int offset, ushort value, string field) =>
             BinaryPrimitives.WriteUInt16LittleEndian(SliceChecked(destination, offset, sizeof(ushort), field), value);
-    }
-}
 
-namespace System.IO.Filesystem.Ntfs
-{
-    public sealed partial class NtfsReader
-    {
         private void CollectAttributeListReferences(
             ReadOnlySpan<byte> attributeData,
             Attribute attribute,
@@ -202,13 +196,7 @@ namespace System.IO.Filesystem.Ntfs
                 offset = checked(offset + entryLength);
             }
         }
-    }
-}
 
-namespace System.IO.Filesystem.Ntfs
-{
-    public sealed partial class NtfsReader
-    {
         private void ResolveAttributeListReferences(
             ref Node node,
             uint baseNodeIndex,
