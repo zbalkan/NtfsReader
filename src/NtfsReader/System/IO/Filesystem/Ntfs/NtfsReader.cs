@@ -1035,8 +1035,16 @@ namespace System.IO.Filesystem.Ntfs
                 linksByNode.Add(nodeIndex, links);
             }
 
-            var existing = links.FindIndex(value => value.ParentNodeIndex == link.ParentNodeIndex &&
-                value.NameIndex == link.NameIndex);
+            var existing = -1;
+            for (var index = 0; index < links.Count; index++)
+            {
+                if (links[index].ParentNodeIndex == link.ParentNodeIndex &&
+                    links[index].NameIndex == link.NameIndex)
+                {
+                    existing = index;
+                    break;
+                }
+            }
             if (existing < 0)
             {
                 links.Add(link);
@@ -1093,9 +1101,15 @@ namespace System.IO.Filesystem.Ntfs
             int streamNameIndex,
             ulong size)
         {
-            var stream = streams.Find(existing =>
-                existing.Type == streamType && existing.NameIndex == streamNameIndex
-            );
+            Stream? stream = null;
+            foreach (var existing in streams)
+            {
+                if (existing.Type == streamType && existing.NameIndex == streamNameIndex)
+                {
+                    stream = existing;
+                    break;
+                }
+            }
 
             if (stream == null)
             {
@@ -1228,12 +1242,13 @@ namespace System.IO.Filesystem.Ntfs
                 FixupRawMftdata(mftRecord);
 
                 var mftStreams = new List<Stream>();
+                var attributeListReferences = new List<AttributeListReference>();
                 if ((_retrieveMode & RetrieveMode.StandardInformations) == RetrieveMode.StandardInformations)
                 {
                     _standardInformations = new NtfsTimestamps?[1];
                 }
 
-                if (!ProcessMftRecord(mftRecord, 0, out var mftNode, mftStreams, true, out var mftAttributeListReferences))
+                if (!ProcessMftRecord(mftRecord, 0, out var mftNode, mftStreams, true, attributeListReferences))
                 {
                     throw new NtfsException("Cannot interpret the $MFT record.");
                 }
@@ -1243,7 +1258,7 @@ namespace System.IO.Filesystem.Ntfs
                 ResolveAttributeListReferences(
                     ref mftNode,
                     0,
-                    mftAttributeListReferences,
+                    attributeListReferences,
                     mftStreams,
                     true,
                     dataStream
@@ -1289,6 +1304,7 @@ namespace System.IO.Filesystem.Ntfs
                 var stopwatch = Stopwatch.StartNew();
                 ulong totalBytesRead = 0;
 
+                List<Stream>? streams = (_retrieveMode & RetrieveMode.Streams) != 0 ? [] : null;
                 foreach (var nodeIndex in EnumerateOccupiedNodes(_bitmapData, maxInode))
                 {
                     if (nodeIndex == 0)
@@ -1317,13 +1333,9 @@ namespace System.IO.Filesystem.Ntfs
                     {
                         FixupRawMftdata(record);
 
-                        List<Stream>? streams = null;
-                        if ((_retrieveMode & RetrieveMode.Streams) == RetrieveMode.Streams)
-                        {
-                            streams = [];
-                        }
+                        streams?.Clear();
 
-                        if (!ProcessMftRecord(record, nodeIndex, out var newNode, streams, false, out var attributeListReferences))
+                        if (!ProcessMftRecord(record, nodeIndex, out var newNode, streams, false, attributeListReferences))
                         {
                             continue;
                         }
@@ -1376,10 +1388,10 @@ namespace System.IO.Filesystem.Ntfs
             out Node node,
             List<Stream>? streams,
             bool isMftNode,
-            out List<AttributeListReference> attributeListReferences)
+            List<AttributeListReference> attributeListReferences)
         {
             node = default;
-            attributeListReferences = [];
+            attributeListReferences.Clear();
             var fileRecordHeader = ReadStruct<FileRecordHeader>(record, "The MFT record header");
             if (fileRecordHeader.RecordHeader.Type != RecordType.File || (fileRecordHeader.Flags & 1) == 0)
             {
