@@ -48,6 +48,58 @@ public sealed class MftRangeTests
         Assert.IsTrue(chunk.AsSpan(1536).ToArray().All(value => value == 12));
     }
 
+    [TestMethod]
+    public void IndependentReadsLocateTheCorrectFragmentAtBoundaries()
+    {
+        const int clusterSize = 512;
+        using var source = new TestVolumeReader();
+        var fragments = Enumerable.Range(0, 4096)
+            .Select(index => new Reader.Fragment((ulong)(8192 - index * 2), (ulong)index + 1))
+            .ToList();
+        var record = new byte[clusterSize * 2];
+
+        foreach (var index in new[] { 0, 1, 2047, 4094 })
+        {
+            source.Offsets.Clear();
+            var cursor = new Reader.MftReadCursor();
+            Reader.ReadMftRange(source, fragments, 4096UL * clusterSize, clusterSize,
+                record, (ulong)index * clusterSize, ref cursor);
+            CollectionAssert.AreEqual(new ulong[] {
+                (ulong)(8192 - index * 2) * clusterSize,
+                (ulong)(8192 - (index + 1) * 2) * clusterSize
+            }, source.Offsets.ToArray());
+            Assert.AreEqual((byte)(8192 - index * 2), record[0]);
+            Assert.AreEqual((byte)(8192 - (index + 1) * 2), record[clusterSize]);
+        }
+    }
+
+    [TestMethod]
+    public void IndependentReadRejectsAnUnmappedOrUncoveredRange()
+    {
+        using var source = new TestVolumeReader();
+        List<Reader.Fragment> fragments = [new(2, 1), new(ulong.MaxValue, 2), new(4, 3)];
+        var destination = new byte[512];
+        var cursor = new Reader.MftReadCursor();
+
+        Assert.ThrowsExactly<NtfsException>(() =>
+            Reader.ReadMftRange(source, fragments, 2048, 512, destination, 512, ref cursor));
+        cursor = new Reader.MftReadCursor();
+        Assert.ThrowsExactly<NtfsException>(() =>
+            Reader.ReadMftRange(source, fragments, 2048, 512, destination, 1536, ref cursor));
+        Assert.AreEqual(0, source.Offsets.Count);
+    }
+
+    [TestMethod]
+    public void MftFragmentExtentsMustContinueAtThePreviousExclusiveEnd()
+    {
+        List<Reader.Fragment> fragments = [new(2, 3), new(5, 6)];
+        Reader.ValidateMftFragmentExtent(null, 0);
+        Reader.ValidateMftFragmentExtent(fragments, 6);
+        Assert.ThrowsExactly<NtfsException>(() => Reader.ValidateMftFragmentExtent(null, 1));
+        Assert.ThrowsExactly<NtfsException>(() => Reader.ValidateMftFragmentExtent(fragments, 5));
+        Assert.ThrowsExactly<NtfsException>(() => Reader.ValidateMftFragmentExtent(fragments, 7));
+    }
+
     private sealed class TestVolumeReader : IVolumeReader
     {
         public List<ulong> Offsets { get; } = [];
