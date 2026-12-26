@@ -84,6 +84,21 @@ namespace System.IO.Filesystem.Ntfs
                 throw new InvalidDataException($"Node index {nodeIndex} is outside the MFT.");
             }
 
+            var metadata = _nodes[nodeIndex];
+            // Retain only directory paths. File paths are cheap concatenations of a
+            // validated parent path and an already-interned file name.
+            if ((metadata.Attributes & Attributes.Directory) == 0)
+            {
+                var parent = metadata.ParentNodeIndex;
+                if (parent >= _nodes.Length || parent == nodeIndex ||
+                    (_nodes[parent].Attributes & Attributes.Directory) == 0)
+                {
+                    throw new InvalidDataException($"Parent node index {parent} for node {nodeIndex} is invalid.");
+                }
+                var parentPath = parent == ROOT_DIRECTORY ? _driveRoot : GetNodeFullNameCore(parent);
+                return $"{parentPath}\\{GetNameFromIndex(metadata.NameIndex)}";
+            }
+
             var cachedPath = Volatile.Read(ref _fullPathCache[nodeIndex]);
             if (cachedPath != null)
             {
