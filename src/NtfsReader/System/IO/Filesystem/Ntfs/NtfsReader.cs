@@ -980,6 +980,12 @@ namespace System.IO.Filesystem.Ntfs
 
             if (isMftNode || (_retrieveMode & RetrieveMode.Fragments) == RetrieveMode.Fragments)
             {
+                // The MFT mapping is searched by VCN. Its extents must append contiguously,
+                // including extensions resolved during bootstrap; data-run lengths are positive.
+                if (isMftNode && attribute.AttributeType is AttributeType.AttributeData or AttributeType.AttributeBitmap)
+                {
+                    ValidateMftFragmentExtent(stream.RetainedFragments, nonResidentAttribute.StartingVcn);
+                }
                 ProcessFragments(stream, runData, nonResidentAttribute.StartingVcn);
             }
         }
@@ -1520,9 +1526,42 @@ namespace System.IO.Filesystem.Ntfs
             return buffer;
         }
 
+        internal static void ValidateMftFragmentExtent(IReadOnlyList<Fragment>? fragments, ulong startingVcn)
+        {
+            var expectedVcn = fragments is { Count: > 0 } ? fragments[^1].NextVcn : 0UL;
+            if (startingVcn != expectedVcn)
+            {
+                throw new NtfsException("The $MFT data stream contains a non-contiguous fragment extent.");
+            }
+        }
+
+        // Find the first fragment whose exclusive end VCN exceeds the requested VCN.
+        // Extents are validated as they are appended; individual data runs have positive lengths.
+        private static void SeekMftFragment(List<Fragment> fragments, ulong vcn, ref MftReadCursor cursor)
+        {
+            var low = 0;
+            var high = fragments.Count;
+            while (low < high)
+            {
+                var mid = low + (high - low) / 2;
+                if (fragments[mid].NextVcn <= vcn)
+                {
+                    low = mid + 1;
+                }
+                else
+                {
+                    high = mid;
+                }
+            }
+
+            cursor.FragmentIndex = low;
+            cursor.Vcn = low == 0 ? 0 : fragments[low - 1].NextVcn;
+        }
+
         /// <summary>
         /// Read a logical byte range in the MFT, including ranges spanning physical fragments.
-        /// The cursor is retained for forward sequential reads; independent reads start at zero.
+        /// Fragments must be ordered, contiguous logical extents. A fresh cursor uses binary
+        /// search for independent reads; a retained cursor advances sequentially.
         /// </summary>
         internal static void ReadMftRange(
             IVolumeReader source,
@@ -1536,6 +1575,13 @@ namespace System.IO.Filesystem.Ntfs
             if (offset > streamSize || (ulong)destination.Length > streamSize - offset)
             {
                 throw new NtfsException("The requested range exceeds the $MFT data stream.");
+            }
+
+            if (!destination.IsEmpty && cursor.FragmentIndex == 0 && cursor.Vcn == 0 &&
+                fragments.Count > 1 && bytesPerCluster != 0 &&
+                offset / bytesPerCluster >= fragments[0].NextVcn)
+            {
+                SeekMftFragment(fragments, offset / bytesPerCluster, ref cursor);
             }
 
             while (!destination.IsEmpty)
