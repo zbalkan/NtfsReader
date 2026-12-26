@@ -1291,6 +1291,7 @@ namespace System.IO.Filesystem.Ntfs
 
                 foreach (var nodeIndex in EnumerateOccupiedNodes(_bitmapData, maxInode))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (nodeIndex == 0)
                     {
                         continue;
@@ -1298,7 +1299,6 @@ namespace System.IO.Filesystem.Ntfs
 
                     if (nodeIndex >= blockEnd)
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
                         blockStart = nodeIndex;
                         blockEnd = Math.Min(recordCount, blockStart + (ulong)(bufferSize / recordLength));
                         var chunkLength = CheckedByteLength(
