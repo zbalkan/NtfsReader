@@ -1105,7 +1105,7 @@ namespace System.IO.Filesystem.Ntfs
 
             var data = new byte[allocatedLength];
             var cursor = new MftReadCursor();
-            ReadMftRange(_volumeReader!, fragments, (ulong)allocatedLength, _diskInfo.BytesPerCluster,
+            ReadMftRangeSequential(_volumeReader!, fragments, (ulong)allocatedLength, _diskInfo.BytesPerCluster,
                 data, 0, ref cursor);
             Array.Resize(ref data, logicalLength);
             return data;
@@ -1295,7 +1295,7 @@ namespace System.IO.Filesystem.Ntfs
                         var chunkLength = CheckedByteLength(
                             CheckedMultiply(blockEnd - blockStart, _diskInfo.BytesPerMftRecord, "The MFT chunk length"),
                             "The MFT chunk length");
-                        ReadMftRange(_volumeReader!, dataStream.Fragments, dataStream.Size, _diskInfo.BytesPerCluster,
+                        ReadMftRangeSequential(_volumeReader!, dataStream.Fragments, dataStream.Size, _diskInfo.BytesPerCluster,
                             data.AsSpan(0, chunkLength), CheckedMultiply(blockStart, _diskInfo.BytesPerMftRecord, "The MFT chunk offset"), ref readCursor);
                         totalBytesRead = CheckedAdd(totalBytesRead, (ulong)chunkLength, "The total MFT bytes read");
                     }
@@ -1542,10 +1542,7 @@ namespace System.IO.Filesystem.Ntfs
             ulong offset,
             ref MftReadCursor cursor)
         {
-            if (offset > streamSize || (ulong)destination.Length > streamSize - offset)
-            {
-                throw new NtfsException("The requested range exceeds the $MFT data stream.");
-            }
+            ValidateMftReadRange(streamSize, destination, offset);
 
             if (!destination.IsEmpty && cursor.FragmentIndex == 0 && cursor.Vcn == 0 &&
                 fragments.Count > 1 && bytesPerCluster != 0 &&
@@ -1554,6 +1551,39 @@ namespace System.IO.Filesystem.Ntfs
                 SeekMftFragment(fragments, offset / bytesPerCluster, ref cursor);
             }
 
+            ReadMftRangeCore(source, fragments, bytesPerCluster, destination, offset, ref cursor);
+        }
+
+        // A retained scan cursor only moves forward, so it never needs independent positioning.
+        internal static void ReadMftRangeSequential(
+            IVolumeReader source,
+            List<Fragment> fragments,
+            ulong streamSize,
+            ulong bytesPerCluster,
+            Span<byte> destination,
+            ulong offset,
+            ref MftReadCursor cursor)
+        {
+            ValidateMftReadRange(streamSize, destination, offset);
+            ReadMftRangeCore(source, fragments, bytesPerCluster, destination, offset, ref cursor);
+        }
+
+        private static void ValidateMftReadRange(ulong streamSize, Span<byte> destination, ulong offset)
+        {
+            if (offset > streamSize || (ulong)destination.Length > streamSize - offset)
+            {
+                throw new NtfsException("The requested range exceeds the $MFT data stream.");
+            }
+        }
+
+        private static void ReadMftRangeCore(
+            IVolumeReader source,
+            List<Fragment> fragments,
+            ulong bytesPerCluster,
+            Span<byte> destination,
+            ulong offset,
+            ref MftReadCursor cursor)
+        {
             while (!destination.IsEmpty)
             {
                 if (cursor.FragmentIndex >= fragments.Count)
