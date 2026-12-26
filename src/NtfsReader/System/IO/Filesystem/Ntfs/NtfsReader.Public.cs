@@ -267,6 +267,10 @@ namespace System.IO.Filesystem.Ntfs
             var nodes = new List<INode>();
             if (TryResolveRootPath(rootPath, out var rootEntry))
             {
+                if (rootEntry.NodeIndex == ROOT_DIRECTORY)
+                {
+                    nodes.Capacity = _children.Length;
+                }
                 foreach (var entry in EnumerateSubtree(rootEntry))
                 {
                     if (entry.NodeIndex != ROOT_DIRECTORY && entry.NameIndex != 0)
