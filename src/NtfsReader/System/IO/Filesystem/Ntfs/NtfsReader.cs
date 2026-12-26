@@ -1415,9 +1415,11 @@ namespace System.IO.Filesystem.Ntfs
         /// <summary>
         /// Read non-resident data described by a validated data-run array. Sparse regions are retained as zero-filled bytes.
         /// </summary>
-        private unsafe byte[] ProcessNonResidentData(
+        internal static unsafe byte[] ReadNonResidentAttributeData(
+            IVolumeReader source,
             ReadOnlySpan<byte> runData,
-            ulong offset,
+            ulong bytesPerSector,
+            ulong bytesPerCluster,
             ulong wantedLength)
         {
             if (runData.IsEmpty)
@@ -1430,7 +1432,7 @@ namespace System.IO.Filesystem.Ntfs
                 return [];
             }
 
-            var bytesPerSector = (ulong)_diskInfo.BytesPerSector;
+            const ulong offset = 0;
             var roundedLength = CheckedAdd(
                 wantedLength,
                 (bytesPerSector - (wantedLength % bytesPerSector)) % bytesPerSector,
@@ -1438,7 +1440,6 @@ namespace System.IO.Filesystem.Ntfs
             );
             var buffer = new byte[CheckedByteLength(roundedLength, "The non-resident read length")];
             var requestedEnd = CheckedAdd(offset, roundedLength, "The non-resident read range");
-            var bytesPerCluster = _diskInfo.BytesPerCluster;
             var index = 0;
             var lcn = 0L;
             ulong vcn = 0;
@@ -1473,7 +1474,8 @@ namespace System.IO.Filesystem.Ntfs
                         "The non-resident physical read offset"
                     );
                     var destinationOffset = CheckedByteLength(readStart - offset, "The non-resident buffer offset");
-                    ReadFile(bufferPointer + destinationOffset, length, physicalOffset);
+                    source.ReadExactly(new Span<byte>(bufferPointer + destinationOffset,
+                        CheckedByteLength(length, "The raw-volume read length")), physicalOffset);
                 }
             }
 

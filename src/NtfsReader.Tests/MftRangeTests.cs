@@ -100,13 +100,52 @@ public sealed class MftRangeTests
         Assert.ThrowsExactly<NtfsException>(() => Reader.ValidateMftFragmentExtent(fragments, 7));
     }
 
+    [TestMethod]
+    public void NonResidentAttributeReadPreservesSparseRunsAndSectorRoundedLength()
+    {
+        using var source = new TestVolumeReader();
+        byte[] runs = [0x11, 1, 8, 0x01, 1, 0x11, 2, 2, 0];
+        var data = Reader.ReadNonResidentAttributeData(source, runs, 512, 512, 1100);
+        Assert.AreEqual(1536, data.Length);
+        Assert.IsTrue(data.AsSpan(0, 512).ToArray().All(value => value == 8));
+        Assert.IsTrue(data.AsSpan(512, 512).ToArray().All(value => value == 0));
+        Assert.IsTrue(data.AsSpan(1024, 512).ToArray().All(value => value == 10));
+        CollectionAssert.AreEqual(new ulong[] { 4096, 5120 }, source.Offsets.ToArray());
+        CollectionAssert.AreEqual(new int[] { 512, 512 }, source.Lengths.ToArray());
+    }
+
+    [TestMethod]
+    public void NonResidentAttributeReadStopsAtRoundedLogicalLengthWithinCluster()
+    {
+        using var source = new TestVolumeReader();
+        byte[] runs = [0x11, 2, 2, 0];
+        var data = Reader.ReadNonResidentAttributeData(source, runs, 512, 4096, 513);
+        Assert.AreEqual(1024, data.Length);
+        Assert.IsTrue(data.AsSpan(0, 512).ToArray().All(value => value == 16));
+        Assert.IsTrue(data.AsSpan(512, 512).ToArray().All(value => value == 17));
+        CollectionAssert.AreEqual(new ulong[] { 8192 }, source.Offsets.ToArray());
+        CollectionAssert.AreEqual(new int[] { 1024 }, source.Lengths.ToArray());
+    }
+
+    [TestMethod]
+    public void NonResidentAttributeWithZeroLogicalLengthDoesNotRead()
+    {
+        using var source = new TestVolumeReader();
+        byte[] runs = [0x11, 1, 2, 0];
+        var data = Reader.ReadNonResidentAttributeData(source, runs, 512, 512, 0);
+        Assert.AreEqual(0, data.Length);
+        Assert.AreEqual(0, source.Offsets.Count);
+    }
+
     private sealed class TestVolumeReader : IVolumeReader
     {
         public List<ulong> Offsets { get; } = [];
+        public List<int> Lengths { get; } = [];
 
         public void ReadExactly(Span<byte> destination, ulong offset)
         {
             Offsets.Add(offset);
+            Lengths.Add(destination.Length);
             for (var index = 0; index < destination.Length; index++)
             {
                 destination[index] = (byte)((offset + (ulong)index) / 512);

@@ -143,7 +143,8 @@ namespace System.IO.Filesystem.Ntfs
                     attributeData.Length - nonResidentAttribute.RunArrayOffset,
                     "The non-resident $ATTRIBUTE_LIST data-run array"
                 );
-                var data = ProcessNonResidentData(runData, 0, nonResidentAttribute.DataSize);
+                var data = ReadNonResidentAttributeData(_volumeReader!, runData, _diskInfo.BytesPerSector,
+                    _diskInfo.BytesPerCluster, nonResidentAttribute.DataSize);
                 value = data.AsSpan(0, CheckedByteLength(nonResidentAttribute.DataSize, "The $ATTRIBUTE_LIST value length"));
             }
 
