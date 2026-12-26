@@ -271,10 +271,7 @@ namespace System.IO.Filesystem.Ntfs
                 {
                     if (entry.NodeIndex != ROOT_DIRECTORY && entry.NameIndex != 0)
                     {
-                        var node = _nodes[entry.NodeIndex];
-                        node.ParentNodeIndex = entry.ParentNodeIndex;
-                        node.NameIndex = entry.NameIndex;
-                        nodes.Add(new NodeWrapper(this, entry.NodeIndex, node));
+                        nodes.Add(new NodeWrapper(this, entry));
                     }
                 }
             }

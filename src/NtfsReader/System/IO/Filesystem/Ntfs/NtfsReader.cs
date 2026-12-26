@@ -312,25 +312,24 @@ namespace System.IO.Filesystem.Ntfs
         private sealed class NodeWrapper : INode
         {
             private readonly NtfsReader _reader;
-            private Node _node;
+            private readonly ChildEntry _entry;
             private IList<IStream>? _streamView;
 
-            public NodeWrapper(NtfsReader reader, uint nodeIndex, Node node)
+            public NodeWrapper(NtfsReader reader, ChildEntry entry)
             {
                 _reader = reader;
-                NodeIndex = nodeIndex;
-                _node = node;
+                _entry = entry;
             }
 
-            public Attributes Attributes => _node.Attributes;
+            public Attributes Attributes => _reader._nodes[NodeIndex].Attributes;
 
-            public string FullName => _reader.GetLinkFullName(NodeIndex, _node.ParentNodeIndex, _node.NameIndex);
+            public string FullName => _reader.GetLinkFullName(NodeIndex, _entry.ParentNodeIndex, _entry.NameIndex);
 
-            public string? Name => _reader.GetNameFromIndex(_node.NameIndex);
-            public uint NodeIndex { get; }
+            public string? Name => _reader.GetNameFromIndex(_entry.NameIndex);
+            public uint NodeIndex => _entry.NodeIndex;
 
-            public uint ParentNodeIndex => _node.ParentNodeIndex;
-            public ulong Size => _node.Size;
+            public uint ParentNodeIndex => _entry.ParentNodeIndex;
+            public ulong Size => _reader._nodes[NodeIndex].Size;
 
             public IList<IStream>? Streams {
                 get {
@@ -353,7 +352,7 @@ namespace System.IO.Filesystem.Ntfs
                     var newStreams = new IStream[streams.Length];
                     for (var i = 0; i < streams.Length; ++i)
                     {
-                        newStreams[i] = new StreamWrapper(_reader, this, i);
+                        newStreams[i] = new StreamWrapper(_reader, streams[i]);
                     }
 
                     var view = Array.AsReadOnly(newStreams);
@@ -410,23 +409,21 @@ namespace System.IO.Filesystem.Ntfs
         /// </summary>
         private sealed class StreamWrapper : IStream
         {
-            private readonly NodeWrapper _parentNode;
             private readonly NtfsReader _reader;
-            private readonly int _streamIndex;
+            private readonly Stream _stream;
             private IList<IFragment>? _fragmentView;
 
-            public StreamWrapper(NtfsReader reader, NodeWrapper parentNode, int streamIndex)
+            public StreamWrapper(NtfsReader reader, Stream stream)
             {
                 _reader = reader;
-                _parentNode = parentNode;
-                _streamIndex = streamIndex;
+                _stream = stream;
             }
 
             #region IStream Members
 
             private IReadOnlyList<Fragment>? RetainedFragments =>
                 (_reader._retrieveMode & RetrieveMode.Fragments) != 0
-                    ? _reader._streams![_parentNode.NodeIndex][_streamIndex].RetainedFragments
+                    ? _stream.RetainedFragments
                     : null;
 
             public int FragmentCount => RetainedFragments?.Count ?? 0;
@@ -457,9 +454,9 @@ namespace System.IO.Filesystem.Ntfs
                 }
             }
 
-            public string? Name => _reader.GetNameFromIndex(_reader._streams![_parentNode.NodeIndex][_streamIndex].NameIndex);
+            public string? Name => _reader.GetNameFromIndex(_stream.NameIndex);
 
-            public ulong Size => _reader._streams![_parentNode.NodeIndex][_streamIndex].Size;
+            public ulong Size => _stream.Size;
 
             #endregion IStream Members
         }
