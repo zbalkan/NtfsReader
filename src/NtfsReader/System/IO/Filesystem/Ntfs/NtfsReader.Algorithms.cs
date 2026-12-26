@@ -168,14 +168,8 @@ namespace System.IO.Filesystem.Ntfs
             }
         }
 
-        private string GetLinkFullName(uint nodeIndex, uint parentIndex, int nameIndex)
+        private string GetAlternateLinkFullName(uint parentIndex, int nameIndex)
         {
-            var node = _nodes[nodeIndex];
-            if (node.ParentNodeIndex == parentIndex && node.NameIndex == nameIndex)
-            {
-                return GetNodeFullNameCore(nodeIndex);
-            }
-
             var parentPath = parentIndex == ROOT_DIRECTORY ? _driveRoot : GetNodeFullNameCore(parentIndex);
             return $"{parentPath}\\{GetNameFromIndex(nameIndex)}";
         }
