@@ -214,30 +214,10 @@ namespace System.IO.Filesystem.Ntfs
             }
 
             var childCounts = new uint[_nodes.Length];
-            _childLookup = new Dictionary<ChildKey, ChildEntry>(ChildKeyComparer.Instance);
+            _childLookup = new Dictionary<ChildKey, uint>(ChildKeyComparer.Instance);
             foreach (var entry in EnumerateLinks())
             {
                 childCounts[entry.ParentNodeIndex] = checked(childCounts[entry.ParentNodeIndex] + 1);
-                var key = new ChildKey(entry.ParentNodeIndex, GetNameFromIndex(entry.NameIndex)!);
-                if (_childLookup.TryAdd(key, entry))
-                {
-                    continue;
-                }
-
-                var first = _childLookup[key];
-                if (first.NameIndex != 0)
-                {
-                    var firstKey = new ChildKey(first.ParentNodeIndex, GetNameFromIndex(first.NameIndex)!);
-                    _caseVariants.Add(firstKey, first);
-                    _childLookup[key] = default; // Ambiguous case-insensitive lookup.
-                }
-
-                if (!_caseVariants.TryAdd(key, entry))
-                {
-                    throw new InvalidDataException(
-                        $"The MFT contains duplicate child names for parent {entry.ParentNodeIndex}: {key.Name}."
-                    );
-                }
             }
 
             _childOffsets = new uint[_nodes.Length + 1];
@@ -250,7 +230,29 @@ namespace System.IO.Filesystem.Ntfs
             var nextChild = (uint[])_childOffsets.Clone();
             foreach (var entry in EnumerateLinks())
             {
-                _children[nextChild[entry.ParentNodeIndex]++] = entry;
+                var childIndex = nextChild[entry.ParentNodeIndex]++;
+                _children[childIndex] = entry;
+                var key = new ChildKey(entry.ParentNodeIndex, GetNameFromIndex(entry.NameIndex)!);
+                if (_childLookup.TryAdd(key, childIndex))
+                {
+                    continue;
+                }
+
+                var firstIndex = _childLookup[key];
+                if (firstIndex != uint.MaxValue)
+                {
+                    var first = _children[firstIndex];
+                    var firstKey = new ChildKey(first.ParentNodeIndex, GetNameFromIndex(first.NameIndex)!);
+                    _caseVariants.Add(firstKey, firstIndex);
+                    _childLookup[key] = uint.MaxValue; // Ambiguous case-insensitive lookup.
+                }
+
+                if (!_caseVariants.TryAdd(key, childIndex))
+                {
+                    throw new InvalidDataException(
+                        $"The MFT contains duplicate child names for parent {entry.ParentNodeIndex}: {key.Name}."
+                    );
+                }
             }
         }
 
@@ -279,13 +281,14 @@ namespace System.IO.Filesystem.Ntfs
                 var segment = relativePath[segmentRange];
                 var key = new ChildPathKey(entry.NodeIndex, segment);
                 if (segment.IsEmpty ||
-                    (!_caseVariants.GetAlternateLookup<ChildPathKey>().TryGetValue(key, out entry) &&
-                     (!_childLookup.GetAlternateLookup<ChildPathKey>().TryGetValue(key, out entry) ||
-                      entry.NameIndex == 0)))
+                    (!_caseVariants.GetAlternateLookup<ChildPathKey>().TryGetValue(key, out var childIndex) &&
+                     (!_childLookup.GetAlternateLookup<ChildPathKey>().TryGetValue(key, out childIndex) ||
+                      childIndex == uint.MaxValue)))
                 {
                     entry = default;
                     return false;
                 }
+                entry = _children[childIndex];
             }
 
             return true;

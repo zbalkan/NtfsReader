@@ -495,8 +495,8 @@ namespace System.IO.Filesystem.Ntfs
         private string?[] _fullPathCache = [];
         private uint[] _childOffsets = [];
         private ChildEntry[] _children = [];
-        private Dictionary<ChildKey, ChildEntry> _childLookup = [];
-        private readonly Dictionary<ChildKey, ChildEntry> _caseVariants = new(ChildKeyComparer.Ordinal);
+        private Dictionary<ChildKey, uint> _childLookup = [];
+        private readonly Dictionary<ChildKey, uint> _caseVariants = new(ChildKeyComparer.Ordinal);
         private readonly Dictionary<uint, List<FileNameLink>> _fileNameLinks = [];
 
         #region Events
