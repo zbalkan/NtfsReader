@@ -270,6 +270,18 @@ public sealed class BinaryParsingTests
     }
 
     [TestMethod]
+    [DataRow(512U, 64, 512, true)]
+    [DataRow(0U, 0, 512, false)]
+    [DataRow(49U, 40, 512, false)]
+    [DataRow(513U, 64, 512, false)]
+    [DataRow(512U, 512, 512, false)]
+    [DataRow(512U, 511, 512, true)]
+    public void AttributeAreaValidationPreservesRecordBoundaries(uint bytesInUse, int offset, int recordLength, bool expected)
+    {
+        Assert.AreEqual(expected, Reader.IsValidAttributeArea(bytesInUse, checked((ushort)offset), recordLength));
+    }
+
+    [TestMethod]
     public void PrimaryFilenameAssignmentPreservesParentSequenceAndNamespace()
     {
         Reader.Node node = default;

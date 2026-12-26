@@ -176,6 +176,11 @@ namespace System.IO.Filesystem.Ntfs
                 return GetNodeFullNameCore(nodeIndex);
             }
 
+            return BuildLinkPath(parentIndex, nameIndex);
+        }
+
+        private string BuildLinkPath(uint parentIndex, int nameIndex)
+        {
             var parentPath = parentIndex == ROOT_DIRECTORY ? _driveRoot : GetNodeFullNameCore(parentIndex);
             return $"{parentPath}\\{GetNameFromIndex(nameIndex)}";
         }
@@ -295,15 +300,19 @@ namespace System.IO.Filesystem.Ntfs
             foreach (var segmentRange in relativePath.Split('\\'))
             {
                 var segment = relativePath[segmentRange];
-                var key = new ChildPathKey(entry.NodeIndex, segment);
-                if (segment.IsEmpty ||
-                    (!_caseVariants.GetAlternateLookup<ChildPathKey>().TryGetValue(key, out entry) &&
-                     (!_childLookup.GetAlternateLookup<ChildPathKey>().TryGetValue(key, out entry) ||
-                      entry.NameIndex == 0)))
+                if (!segment.IsEmpty)
                 {
-                    entry = default;
-                    return false;
+                    var key = new ChildPathKey(entry.NodeIndex, segment);
+                    if (_caseVariants.GetAlternateLookup<ChildPathKey>().TryGetValue(key, out entry) ||
+                        (_childLookup.GetAlternateLookup<ChildPathKey>().TryGetValue(key, out entry) &&
+                         entry.NameIndex != 0))
+                    {
+                        continue;
+                    }
                 }
+
+                entry = default;
+                return false;
             }
 
             return true;

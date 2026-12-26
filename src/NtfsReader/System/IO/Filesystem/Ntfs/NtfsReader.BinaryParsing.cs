@@ -55,6 +55,11 @@ namespace System.IO.Filesystem.Ntfs
             return source.Slice(offset, length);
         }
 
+        internal static bool IsValidAttributeArea(uint bytesInUse, ushort attributeOffset, int recordLength) =>
+            bytesInUse >= Unsafe.SizeOf<FileRecordHeader>() &&
+            bytesInUse <= recordLength &&
+            attributeOffset < bytesInUse;
+
         private static int CheckedByteLength(ulong length, string field)
         {
             if (length > int.MaxValue)
@@ -284,9 +289,7 @@ namespace System.IO.Filesystem.Ntfs
                 throw new NtfsException("An $ATTRIBUTE_LIST reference does not match its extension MFT record.");
             }
 
-            if (header.BytesInUse < Unsafe.SizeOf<FileRecordHeader>() ||
-                header.BytesInUse > extensionRecord.Length ||
-                header.AttributeOffset >= header.BytesInUse)
+            if (!IsValidAttributeArea(header.BytesInUse, header.AttributeOffset, extensionRecord.Length))
             {
                 throw new NtfsException("The extension MFT record declares an invalid attribute area.");
             }

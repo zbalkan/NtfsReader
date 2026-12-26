@@ -252,10 +252,7 @@ namespace System.IO.Filesystem.Ntfs
             for (var index = 0; index < links.Count; index++)
             {
                 var link = links[index];
-                var parentPath = link.ParentNodeIndex == ROOT_DIRECTORY
-                    ? _driveRoot
-                    : GetNodeFullNameCore(link.ParentNodeIndex);
-                paths[index] = $"{parentPath}\\{GetNameFromIndex(link.NameIndex)}";
+                paths[index] = BuildLinkPath(link.ParentNodeIndex, link.NameIndex);
             }
 
             return Array.AsReadOnly(paths);

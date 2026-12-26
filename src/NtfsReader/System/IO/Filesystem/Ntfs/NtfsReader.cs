@@ -1380,9 +1380,7 @@ namespace System.IO.Filesystem.Ntfs
                 return false;
             }
 
-            if (fileRecordHeader.BytesInUse < Unsafe.SizeOf<FileRecordHeader>() ||
-                fileRecordHeader.BytesInUse > record.Length ||
-                fileRecordHeader.AttributeOffset >= fileRecordHeader.BytesInUse)
+            if (!IsValidAttributeArea(fileRecordHeader.BytesInUse, fileRecordHeader.AttributeOffset, record.Length))
             {
                 throw new NtfsException("The MFT record declares an invalid attribute area.");
             }
@@ -1415,7 +1413,7 @@ namespace System.IO.Filesystem.Ntfs
         /// <summary>
         /// Read non-resident data described by a validated data-run array. Sparse regions are retained as zero-filled bytes.
         /// </summary>
-        internal static unsafe byte[] ReadNonResidentAttributeData(
+        internal static byte[] ReadNonResidentAttributeData(
             IVolumeReader source,
             ReadOnlySpan<byte> runData,
             ulong bytesPerSector,
@@ -1432,59 +1430,38 @@ namespace System.IO.Filesystem.Ntfs
                 return [];
             }
 
-            const ulong offset = 0;
             var roundedLength = CheckedAdd(
                 wantedLength,
                 (bytesPerSector - (wantedLength % bytesPerSector)) % bytesPerSector,
                 "The rounded non-resident read length"
             );
             var buffer = new byte[CheckedByteLength(roundedLength, "The non-resident read length")];
-            var requestedEnd = CheckedAdd(offset, roundedLength, "The non-resident read range");
             var index = 0;
             var lcn = 0L;
             ulong vcn = 0;
-            var sawTerminator = false;
-
-            fixed (byte* bufferPointer = buffer)
+            while (index < runData.Length)
             {
-                while (index < runData.Length)
+                var previousVcn = vcn;
+                if (!TryReadDataRun(runData, ref index, ref lcn, ref vcn, out var fragment))
                 {
-                    var previousVcn = vcn;
-                    if (!TryReadDataRun(runData, ref index, ref lcn, ref vcn, out var fragment))
-                    {
-                        sawTerminator = true;
-                        break;
-                    }
-
-                    var extentOffset = CheckedMultiply(previousVcn, bytesPerCluster, "The non-resident extent offset");
-                    var extentLength = CheckedMultiply(vcn - previousVcn, bytesPerCluster, "The non-resident extent length");
-                    var extentEnd = CheckedAdd(extentOffset, extentLength, "The non-resident extent end");
-                    if (fragment.Lcn == VIRTUAL_FRAGMENT || offset >= extentEnd || requestedEnd <= extentOffset)
-                    {
-                        continue;
-                    }
-
-                    var readStart = Math.Max(offset, extentOffset);
-                    var readEnd = Math.Min(requestedEnd, extentEnd);
-                    var length = readEnd - readStart;
-                    var logicalClusterOffset = CheckedMultiply(checked((ulong)lcn), bytesPerCluster, "The non-resident logical cluster offset");
-                    var physicalOffset = CheckedAdd(
-                        logicalClusterOffset,
-                        readStart - extentOffset,
-                        "The non-resident physical read offset"
-                    );
-                    var destinationOffset = CheckedByteLength(readStart - offset, "The non-resident buffer offset");
-                    source.ReadExactly(new Span<byte>(bufferPointer + destinationOffset,
-                        CheckedByteLength(length, "The raw-volume read length")), physicalOffset);
+                    return buffer;
                 }
+
+                var extentOffset = CheckedMultiply(previousVcn, bytesPerCluster, "The non-resident extent offset");
+                var extentLength = CheckedMultiply(vcn - previousVcn, bytesPerCluster, "The non-resident extent length");
+                var extentEnd = CheckedAdd(extentOffset, extentLength, "The non-resident extent end");
+                if (fragment.Lcn == VIRTUAL_FRAGMENT || roundedLength <= extentOffset)
+                {
+                    continue;
+                }
+
+                var length = CheckedByteLength(Math.Min(roundedLength, extentEnd) - extentOffset, "The raw-volume read length");
+                var physicalOffset = CheckedMultiply(checked((ulong)lcn), bytesPerCluster, "The non-resident logical cluster offset");
+                var destinationOffset = CheckedByteLength(extentOffset, "The non-resident buffer offset");
+                source.ReadExactly(buffer.AsSpan(destinationOffset, length), physicalOffset);
             }
 
-            if (!sawTerminator)
-            {
-                throw new NtfsException("The non-resident data-run array is not terminated.");
-            }
-
-            return buffer;
+            throw new NtfsException("The non-resident data-run array is not terminated.");
         }
 
         internal static void ValidateMftFragmentExtent(IReadOnlyList<Fragment>? fragments, ulong startingVcn)
