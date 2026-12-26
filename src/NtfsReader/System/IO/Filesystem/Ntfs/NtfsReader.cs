@@ -334,7 +334,7 @@ namespace System.IO.Filesystem.Ntfs
 
             public IList<IStream>? Streams {
                 get {
-                    if (_reader._streams == null)
+                    if (_reader._streamOffsets == null)
                     {
                         throw new NotSupportedException("The streams haven't been retrieved. Make sure to use the proper RetrieveMode.");
                     }
@@ -344,14 +344,10 @@ namespace System.IO.Filesystem.Ntfs
                         return _streamView;
                     }
 
-                    var streams = _reader._streams[NodeIndex];
-                    if (streams == null)
-                    {
-                        return null;
-                    }
-
-                    var newStreams = new IStream[streams.Length];
-                    for (var i = 0; i < streams.Length; ++i)
+                    var start = _reader._streamOffsets[NodeIndex];
+                    var count = _reader._streamOffsets[NodeIndex + 1] - start;
+                    var newStreams = new IStream[count];
+                    for (var i = 0; i < count; ++i)
                     {
                         newStreams[i] = new StreamWrapper(_reader, this, i);
                     }
@@ -384,6 +380,8 @@ namespace System.IO.Filesystem.Ntfs
 
             #endregion INode Members
         }
+
+        private readonly record struct RetainedStream(ulong Size, int NameIndex, int FragmentStart, int FragmentCount);
 
         private sealed class Stream
         {
@@ -424,12 +422,10 @@ namespace System.IO.Filesystem.Ntfs
 
             #region IStream Members
 
-            private IReadOnlyList<Fragment>? RetainedFragments =>
-                (_reader._retrieveMode & RetrieveMode.Fragments) != 0
-                    ? _reader._streams![_parentNode.NodeIndex][_streamIndex].RetainedFragments
-                    : null;
+            private RetainedStream Metadata =>
+                _reader._retainedStreams[_reader._streamOffsets![_parentNode.NodeIndex] + _streamIndex];
 
-            public int FragmentCount => RetainedFragments?.Count ?? 0;
+            public int FragmentCount => Metadata.FragmentCount;
 
             public IList<IFragment>? Fragments {
                 get {
@@ -438,17 +434,16 @@ namespace System.IO.Filesystem.Ntfs
                         return _fragmentView;
                     }
 
-                    var fragments = RetainedFragments;
-
-                    if (fragments == null || fragments.Count == 0)
+                    var metadata = Metadata;
+                    if (metadata.FragmentCount == 0)
                     {
                         return null;
                     }
 
-                    var newFragments = new IFragment[fragments.Count];
-                    for (var i = 0; i < fragments.Count; i++)
+                    var newFragments = new IFragment[metadata.FragmentCount];
+                    for (var i = 0; i < newFragments.Length; i++)
                     {
-                        newFragments[i] = new FragmentWrapper(this, fragments[i]);
+                        newFragments[i] = new FragmentWrapper(this, _reader._retainedFragments[metadata.FragmentStart + i]);
                     }
 
                     var view = Array.AsReadOnly(newFragments);
@@ -457,9 +452,9 @@ namespace System.IO.Filesystem.Ntfs
                 }
             }
 
-            public string? Name => _reader.GetNameFromIndex(_reader._streams![_parentNode.NodeIndex][_streamIndex].NameIndex);
+            public string? Name => _reader.GetNameFromIndex(Metadata.NameIndex);
 
-            public ulong Size => _reader._streams![_parentNode.NodeIndex][_streamIndex].Size;
+            public ulong Size => Metadata.Size;
 
             #endregion IStream Members
         }
@@ -490,7 +485,9 @@ namespace System.IO.Filesystem.Ntfs
         private byte[]? _bitmapData;
         private readonly DiskInfoWrapper _diskInfo;
         private NtfsTimestamps?[]? _standardInformations;
-        private Stream[][]? _streams;
+        private int[]? _streamOffsets;
+        private RetainedStream[] _retainedStreams = [];
+        private Fragment[] _retainedFragments = [];
         private IVolumeReader? _volumeReader;
         private string?[] _fullPathCache = [];
         private uint[] _childOffsets = [];
@@ -1205,6 +1202,26 @@ namespace System.IO.Filesystem.Ntfs
             }
         }
 
+        private void RetainStreams(uint nodeIndex, List<Stream> source,
+            List<RetainedStream> streams, List<Fragment> fragments)
+        {
+            var start = streams.Count;
+            foreach (var stream in source)
+            {
+                if (stream.Type != AttributeType.AttributeData)
+                {
+                    continue;
+                }
+                var fragmentStart = fragments.Count;
+                if ((_retrieveMode & RetrieveMode.Fragments) != 0 && stream.RetainedFragments is { } retained)
+                {
+                    fragments.AddRange(retained);
+                }
+                streams.Add(new RetainedStream(stream.Size, stream.NameIndex, fragmentStart, fragments.Count - fragmentStart));
+            }
+            _streamOffsets![nodeIndex + 1] = streams.Count - start;
+        }
+
         /// <summary>
         /// Begin the process of interpreting MFT data
         /// </summary>
@@ -1277,10 +1294,14 @@ namespace System.IO.Filesystem.Ntfs
                     _standardInformations[0] = mftRecordInformation;
                 }
 
+                List<RetainedStream>? retainedStreams = null;
+                List<Fragment>? retainedFragments = null;
                 if ((_retrieveMode & RetrieveMode.Streams) == RetrieveMode.Streams)
                 {
-                    _streams = new Stream[maxInode][];
-                    _streams[0] = mftStreams.FindAll(stream => stream.Type == AttributeType.AttributeData).ToArray();
+                    _streamOffsets = new int[checked(maxInode + 1)];
+                    retainedStreams = [];
+                    retainedFragments = [];
+                    RetainStreams(0, mftStreams, retainedStreams, retainedFragments);
                 }
 
                 ulong blockStart = 0;
@@ -1339,13 +1360,23 @@ namespace System.IO.Filesystem.Ntfs
                         nodes[nodeIndex] = newNode;
                         if (streams != null)
                         {
-                            _streams![nodeIndex] = streams.ToArray();
+                            RetainStreams(nodeIndex, streams, retainedStreams!, retainedFragments!);
                         }
                     }
                     catch (NtfsException exception) when (nodeIndex != ROOT_DIRECTORY && exception is not MftMappingException)
                     {
                         OmitRecord(nodes, nodeIndex, exception);
                     }
+                }
+
+                if (retainedStreams != null)
+                {
+                    for (var index = 1; index < _streamOffsets!.Length; index++)
+                    {
+                        _streamOffsets[index] = checked(_streamOffsets[index] + _streamOffsets[index - 1]);
+                    }
+                    _retainedStreams = retainedStreams.ToArray();
+                    _retainedFragments = retainedFragments!.ToArray();
                 }
 
                 stopwatch.Stop();
