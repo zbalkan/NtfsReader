@@ -295,28 +295,35 @@ namespace System.IO.Filesystem.Ntfs
         private IEnumerable<ChildEntry> EnumerateSubtree(ChildEntry rootEntry)
         {
             yield return rootEntry;
-            var pending = new Stack<(uint Next, uint End)>();
-            var rootStart = _childOffsets[rootEntry.NodeIndex];
-            var rootEnd = _childOffsets[rootEntry.NodeIndex + 1];
-            if (rootStart < rootEnd)
-            {
-                pending.Push((rootStart, rootEnd));
-            }
+            var next = _childOffsets[rootEntry.NodeIndex];
+            var end = _childOffsets[rootEntry.NodeIndex + 1];
+            Stack<(uint Next, uint End)>? pending = null;
 
-            while (pending.TryPop(out var frame))
+            while (true)
             {
-                var entry = _children[frame.Next++];
-                if (frame.Next < frame.End)
+                if (next == end)
                 {
-                    pending.Push(frame);
+                    if (pending == null || !pending.TryPop(out var frame))
+                    {
+                        yield break;
+                    }
+                    (next, end) = frame;
+                    continue;
                 }
+
+                var entry = _children[next++];
                 yield return entry;
 
-                var start = _childOffsets[entry.NodeIndex];
-                var end = _childOffsets[entry.NodeIndex + 1];
-                if (start < end)
+                var childStart = _childOffsets[entry.NodeIndex];
+                var childEnd = _childOffsets[entry.NodeIndex + 1];
+                if (childStart < childEnd)
                 {
-                    pending.Push((start, end));
+                    if (next < end)
+                    {
+                        (pending ??= new()).Push((next, end));
+                    }
+                    next = childStart;
+                    end = childEnd;
                 }
             }
         }
