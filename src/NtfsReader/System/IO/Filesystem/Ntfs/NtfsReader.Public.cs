@@ -226,6 +226,34 @@ namespace System.IO.Filesystem.Ntfs
         public byte[]? VolumeBitmap => MftBitmap;
 
         /// <summary>
+        /// A lightweight, read-only view of an enumerated link and its node metadata.
+        /// Values are supplied by the filtered GetNodes overload.
+        /// </summary>
+        public readonly struct NodeFilterInfo
+        {
+            private readonly NtfsReader _reader;
+            private readonly int _nameIndex;
+
+            internal NodeFilterInfo(NtfsReader reader, uint nodeIndex, uint parentNodeIndex, int nameIndex)
+            {
+                _reader = reader;
+                NodeIndex = nodeIndex;
+                ParentNodeIndex = parentNodeIndex;
+                _nameIndex = nameIndex;
+            }
+
+            public uint NodeIndex { get; }
+            public uint ParentNodeIndex { get; }
+            public string? Name => _reader.GetNameFromIndex(_nameIndex);
+            public Attributes Attributes => _reader._nodes[NodeIndex].Attributes;
+            public ulong Size => _reader._nodes[NodeIndex].Size;
+            public NtfsTimestamps? RawTimestamps => _reader._standardInformations?[NodeIndex];
+
+            /// <summary>Resolves the path of this particular link only when accessed.</summary>
+            public string FullName => _reader.GetLinkFullName(NodeIndex, ParentNodeIndex, _nameIndex);
+        }
+
+        /// <summary>
         /// Gets every path recorded for an MFT node, including hard-link paths represented by
         /// multiple <c>$FILE_NAME</c> attributes. The existing <see cref="INode.FullName"/>
         /// remains the primary path selected during parsing.
@@ -296,6 +324,35 @@ namespace System.IO.Filesystem.Ntfs
                     (float)stopwatch.ElapsedTicks / TimeSpan.TicksPerMillisecond
                 )
             );
+
+            return nodes;
+        }
+
+        /// <summary>
+        /// Gets matching nodes under the specified path in the same order as GetNodes(string).
+        /// The filter is evaluated once per eligible link before its node wrapper is allocated.
+        /// A rejected directory does not prune its descendants. Full paths are resolved only
+        /// when explicitly accessed by the filter or on a returned node.
+        /// </summary>
+        /// <param name="rootPath">The drive root or a path below it. Wildcards are not supported.</param>
+        /// <param name="filter">A predicate on the link's metadata. Must not be null.</param>
+        public List<INode> GetNodes(string rootPath, Func<NodeFilterInfo, bool> filter)
+        {
+            ArgumentNullException.ThrowIfNull(rootPath);
+            ArgumentNullException.ThrowIfNull(filter);
+
+            var nodes = new List<INode>();
+            if (TryResolveRootPath(rootPath, out var rootEntry))
+            {
+                foreach (var entry in EnumerateSubtree(rootEntry))
+                {
+                    if (entry.NodeIndex != ROOT_DIRECTORY && entry.NameIndex != 0 &&
+                        filter(new NodeFilterInfo(this, entry.NodeIndex, entry.ParentNodeIndex, entry.NameIndex)))
+                    {
+                        nodes.Add(new NodeWrapper(this, entry));
+                    }
+                }
+            }
 
             return nodes;
         }
