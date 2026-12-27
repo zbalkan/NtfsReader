@@ -2,7 +2,7 @@
 
 The original NtfsReader revision scanned the MFT and reconstructed paths while searching the node array. The current library validates more metadata, builds directory and name indexes during construction, and caches paths lazily. These changes trade construction time and retained memory for faster queries and fewer temporary allocations. The move to .NET 10 also changes runtime performance.
 
-The following measurements compare the original source at [`75ca146`](https://github.com/zbalkan/NtfsReader/commit/75ca146ce8acd8d335fb9eedb30bfd4ae1c3987f) with the indexed baseline at [`f743b39`](https://github.com/zbalkan/NtfsReader/commit/f743b39e0d5b169a19545e80dc0ec3dc14590878), using three configurations:
+The following measurements compare the original source at [`75ca146`](https://github.com/zbalkan/NtfsReader/commit/75ca146ce8acd8d335fb9eedb30bfd4ae1c3987f) with the current indexed source at [`f743b39`](https://github.com/zbalkan/NtfsReader/commit/f743b39e0d5b169a19545e80dc0ec3dc14590878), using three configurations:
 
 | Configuration | Library target | Application runtime |
 | --- | --- | --- |
@@ -94,9 +94,9 @@ The trade-off is higher initial scan latency, scan allocations and retained mana
 
 These synthetic results do not establish live-volume, fragmented-stream, snapshot or real storage-device performance. The benchmark program and raw trial logs are available on the [temporary benchmark branch](https://github.com/zbalkan/NtfsReader/tree/bench/historical-performance) and in the [CI run](https://github.com/zbalkan/NtfsReader/actions/runs/52093414372), respectively.
 
-## Current primary-path performance
+## Rejected primary-path experiment
 
-The primary-path optimisation at [`02a7001`](https://github.com/zbalkan/NtfsReader/commit/02a70018d52fcfa7a5c58f2447f3d104682ad801) accesses cached paths directly rather than resolving the primary link on every request. It does not increase wrapper size or scan allocations. The [qualification run](https://github.com/zbalkan/NtfsReader/actions/runs/52104944388) repeated the Windows virtual-disk method with the original revision, the preceding master revision (`250a585`) and the optimised source, all on .NET 10. All 60 trials passed output verification. Compare only within this run, not across the historical tables above.
+The experimental primary-path optimisation at [`02a7001`](https://github.com/zbalkan/NtfsReader/commit/02a70018d52fcfa7a5c58f2447f3d104682ad801) accesses cached paths directly rather than resolving the primary link on every request. It did not increase wrapper size or scan allocations, but was rejected because it increased measured listing latency. The current library retains the earlier implementation. The [qualification run](https://github.com/zbalkan/NtfsReader/actions/runs/52104944388) repeated the Windows virtual-disk method with the original revision, the preceding master revision (`250a585`) and the optimised source, all on .NET 10. All 60 trials passed output verification. Compare only within this run, not across the historical tables above.
 
 | Files | Mode | Original repeated paths (ms) | Prior master (ms) | Optimised (ms) | Change vs prior master | Change vs original |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
@@ -113,4 +113,4 @@ The primary-path optimisation at [`02a7001`](https://github.com/zbalkan/NtfsRead
 | Scan allocations | 0.0% | 0.0% | 0.0% | 0.0% |
 | Retained after scan | 0.0% | 0.0% | 0.0% | 0.0% |
 
-Repeated-path latency is substantially lower than before, although still slightly above the original at one million files. Warm listing shows smaller increases in this run. Initial scan latency and retained scan memory remain higher than in the original implementation; this optimisation does not address those costs.
+Although repeated-path latency improved, warm listing increased by up to 7.0% and first full enumeration by up to 3.0%. The experiment did not meet the no-regression criterion and is not included in the current library. CPU time and filesystem-call counts were not measured in this experiment.

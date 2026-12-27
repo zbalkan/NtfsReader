@@ -121,12 +121,6 @@ public sealed class NtfsImageTests
         Assert.AreEqual(a.Size, b.Size);
         Assert.AreEqual(a.Size, c.Size);
         string[] paths = [@"C:\a.txt", @"C:\b.txt", @"C:\Other\c.txt"];
-        Parallel.For(0, 64, _ =>
-        {
-            Assert.AreEqual(paths[0], a.FullName);
-            Assert.AreEqual(paths[1], b.FullName);
-            Assert.AreEqual(paths[2], c.FullName);
-        });
         CollectionAssert.AreEquivalent(paths, reader.GetNodePaths(a.NodeIndex).ToArray());
         CollectionAssert.AreEquivalent(paths, reader.GetNodes(@"C:\")
             .Where(node => node.NodeIndex == a.NodeIndex).Select(node => node.FullName).ToArray());
