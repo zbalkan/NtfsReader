@@ -4,6 +4,8 @@ NtfsReader is a read-only .NET library for enumerating files and directories on 
 
 This fork is maintained for personal projects. Evaluate its suitability before using it in production.
 
+See [PERFORMANCE.md](PERFORMANCE.md) for historical and current benchmark results.
+
 ## Requirements
 
 - Windows with an NTFS volume and permission to read the raw volume (typically Administrator privileges).
