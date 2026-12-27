@@ -41,6 +41,22 @@ The reader scans the volume during construction and closes the volume handle bef
 
 `GetNodes` returns nodes under the specified path, including descendants. Queries accept a drive root or a path below it, but not wildcards. The volume root itself is excluded.
 
+### Filter nodes
+
+Use the filtered overload to select entries before allocating their node wrappers. The predicate receives a lightweight, read-only view of the link and its metadata.
+
+```csharp
+foreach (INode node in reader.GetNodes(@"C:\Data", static entry =>
+    !entry.Attributes.HasFlag(Attributes.Directory) &&
+    entry.Size >= 1024 * 1024 &&
+    entry.Name?.EndsWith(".log", StringComparison.OrdinalIgnoreCase) == true))
+{
+    Console.WriteLine(node.FullName);
+}
+```
+
+The filter preserves enumeration order and does not prune descendants of rejected directories. Name, size, attributes, node indexes and available timestamps can be inspected without resolving full paths. Accessing `FullName` in the predicate resolves the particular link's path on demand; prefer metadata-only filtering when possible.
+
 ### Select metadata
 
 Request only the metadata required by your application. Streams and fragments increase memory consumption.
