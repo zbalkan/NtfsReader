@@ -2,13 +2,13 @@
 
 The original NtfsReader revision scanned the MFT and reconstructed paths while searching the node array. The current library validates more metadata, builds directory and name indexes during construction, and caches paths lazily. These changes trade construction time and retained memory for faster queries and fewer temporary allocations. The move to .NET 10 also changes runtime performance.
 
-The following measurements compare the original source at [`75ca146`](https://github.com/zbalkan/NtfsReader/commit/75ca146ce8acd8d335fb9eedb30bfd4ae1c3987f) with the current source at [`f743b39`](https://github.com/zbalkan/NtfsReader/commit/f743b39e0d5b169a19545e80dc0ec3dc14590878), using three configurations:
+The following measurements compare the original source at [`75ca146`](https://github.com/zbalkan/NtfsReader/commit/75ca146ce8acd8d335fb9eedb30bfd4ae1c3987f) with the indexed baseline at [`f743b39`](https://github.com/zbalkan/NtfsReader/commit/f743b39e0d5b169a19545e80dc0ec3dc14590878), using three configurations:
 
 | Configuration | Library target | Application runtime |
 | --- | --- | --- |
 | A: original | .NET Standard 2.0 | .NET 8.0.34 |
 | B: original | .NET Standard 2.0 | .NET 10.0.16 |
-| C: current | .NET 10 for Windows | .NET 10.0.16 |
+| C: indexed baseline | .NET 10 for Windows | .NET 10.0.16 |
 
 A to B measures the effect of changing the application runtime on the original code. B to C measures the combined library and library-target changes on the same runtime. A to C is the overall comparison. The original revision did not prescribe a runtime, so .NET 8 is a reference configuration, not a reconstruction of its historical deployment.
 
@@ -22,7 +22,7 @@ The tables report medians, in milliseconds or MiB. Percentage columns are relati
 
 ### Minimal
 
-| Metric | A: old / .NET 8 | B: old / .NET 10 | C: current / .NET 10 | Runtime (B/A) | Library (C/B) | Overall (C/A) |
+| Metric | A: old / .NET 8 | B: old / .NET 10 | C: indexed baseline / .NET 10 | Runtime (B/A) | Library (C/B) | Overall (C/A) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Scan latency (ms) | 292.067 | 275.952 | 382.923 | -5.5% | +38.8% | +31.1% |
 | First full enumeration (ms) | 79.583 | 80.246 | 44.975 | +0.8% | -44.0% | -43.5% |
@@ -38,7 +38,7 @@ The tables report medians, in milliseconds or MiB. Percentage columns are relati
 
 ### All
 
-| Metric | A: old / .NET 8 | B: old / .NET 10 | C: current / .NET 10 | Runtime (B/A) | Library (C/B) | Overall (C/A) |
+| Metric | A: old / .NET 8 | B: old / .NET 10 | C: indexed baseline / .NET 10 | Runtime (B/A) | Library (C/B) | Overall (C/A) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Scan latency (ms) | 285.129 | 280.323 | 386.658 | -1.7% | +37.9% | +35.6% |
 | First full enumeration (ms) | 75.398 | 76.134 | 42.340 | +1.0% | -44.4% | -43.8% |
@@ -56,7 +56,7 @@ The tables report medians, in milliseconds or MiB. Percentage columns are relati
 
 ### Minimal
 
-| Metric | A: old / .NET 8 | B: old / .NET 10 | C: current / .NET 10 | Runtime (B/A) | Library (C/B) | Overall (C/A) |
+| Metric | A: old / .NET 8 | B: old / .NET 10 | C: indexed baseline / .NET 10 | Runtime (B/A) | Library (C/B) | Overall (C/A) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Scan latency (ms) | 3500.382 | 3512.932 | 3727.166 | +0.4% | +6.1% | +6.5% |
 | First full enumeration (ms) | 728.207 | 759.514 | 330.483 | +4.3% | -56.5% | -54.6% |
@@ -72,7 +72,7 @@ The tables report medians, in milliseconds or MiB. Percentage columns are relati
 
 ### All
 
-| Metric | A: old / .NET 8 | B: old / .NET 10 | C: current / .NET 10 | Runtime (B/A) | Library (C/B) | Overall (C/A) |
+| Metric | A: old / .NET 8 | B: old / .NET 10 | C: indexed baseline / .NET 10 | Runtime (B/A) | Library (C/B) | Overall (C/A) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Scan latency (ms) | 3582.324 | 3588.774 | 3834.011 | +0.2% | +6.8% | +7.0% |
 | First full enumeration (ms) | 722.998 | 756.557 | 317.823 | +4.6% | -58.0% | -56.0% |
@@ -86,10 +86,31 @@ The tables report medians, in milliseconds or MiB. Percentage columns are relati
 | Retained after scan (MiB) | 107.92 | 107.92 | 230.99 | 0.0% | +114.0% | +114.0% |
 | Retained after paths (MiB) | 261.08 | 261.08 | 368.90 | 0.0% | +41.3% | +41.3% |
 
-## Interpretation
+## Historical comparison interpretation
 
-On .NET 10, the current library reduces first full enumeration latency by 44% at 60,000 files and 57–58% at one million files. At one million files, combined scan and first enumeration latency falls by 4–5%, full enumeration allocations fall by 84%, and the 500-file subtree query is about 185–190 times faster. The original implementation on .NET 10 does not show comparable query improvements relative to .NET 8.
+On .NET 10, the indexed baseline reduces first full enumeration latency by 44% at 60,000 files and 57–58% at one million files. At one million files, combined scan and first enumeration latency falls by 4–5%, full enumeration allocations fall by 84%, and the 500-file subtree query is about 185–190 times faster. The original implementation on .NET 10 does not show comparable query improvements relative to .NET 8.
 
-The trade-off is higher initial scan latency, scan allocations and retained managed memory, as well as slower repeated access to already materialised paths. At one million files, initial scans are 6–7% slower and retained scan memory is approximately 2.1 times larger on the same runtime. The current code performs additional validation and retains indexes, so these are not identical internal workloads. The improvement is most relevant to applications that query a scanned volume repeatedly.
+The trade-off is higher initial scan latency, scan allocations and retained managed memory, as well as slower repeated access to already materialised paths. At one million files, initial scans are 6–7% slower and retained scan memory is approximately 2.1 times larger on the same runtime. The indexed code performs additional validation and retains indexes, so these are not identical internal workloads. The improvement is most relevant to applications that query a scanned volume repeatedly.
 
 These synthetic results do not establish live-volume, fragmented-stream, snapshot or real storage-device performance. The benchmark program and raw trial logs are available on the [temporary benchmark branch](https://github.com/zbalkan/NtfsReader/tree/bench/historical-performance) and in the [CI run](https://github.com/zbalkan/NtfsReader/actions/runs/52093414372), respectively.
+
+## Current primary-path performance
+
+The primary-path optimisation at [`02a7001`](https://github.com/zbalkan/NtfsReader/commit/02a70018d52fcfa7a5c58f2447f3d104682ad801) accesses cached paths directly rather than resolving the primary link on every request. It does not increase wrapper size or scan allocations. The [qualification run](https://github.com/zbalkan/NtfsReader/actions/runs/52104944388) repeated the Windows virtual-disk method with the original revision, the preceding master revision (`250a585`) and the optimised source, all on .NET 10. All 60 trials passed output verification. Compare only within this run, not across the historical tables above.
+
+| Files | Mode | Original repeated paths (ms) | Prior master (ms) | Optimised (ms) | Change vs prior master | Change vs original |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 60,000 | Minimal | 0.382 | 1.152 | 0.424 | -63.2% | +11.0% |
+| 60,000 | All | 0.351 | 1.126 | 0.409 | -63.7% | +16.4% |
+| 1,000,000 | Minimal | 12.333 | 17.656 | 12.926 | -26.8% | +4.8% |
+| 1,000,000 | All | 12.030 | 17.414 | 12.325 | -29.2% | +2.5% |
+
+| Latency change vs prior master | 60k Minimal | 60k All | 1M Minimal | 1M All |
+| --- | ---: | ---: | ---: | ---: |
+| Initial scan | +0.2% | +0.9% | -0.4% | +0.3% |
+| First full enumeration | +1.5% | +1.5% | +3.0% | -1.8% |
+| Warm listing | +0.7% | +7.0% | +4.6% | +1.3% |
+| Scan allocations | 0.0% | 0.0% | 0.0% | 0.0% |
+| Retained after scan | 0.0% | 0.0% | 0.0% | 0.0% |
+
+Repeated-path latency is substantially lower than before, although still slightly above the original at one million files. Warm listing shows smaller increases in this run. Initial scan latency and retained scan memory remain higher than in the original implementation; this optimisation does not address those costs.
