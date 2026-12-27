@@ -273,17 +273,22 @@ namespace System.IO.Filesystem.Ntfs
         {
             private readonly NtfsReader _reader;
             private readonly ChildEntry _entry;
+            private readonly bool _isPrimaryLink;
             private IList<IStream>? _streamView;
 
             public NodeWrapper(NtfsReader reader, ChildEntry entry)
             {
                 _reader = reader;
                 _entry = entry;
+                var node = reader._nodes[entry.NodeIndex];
+                _isPrimaryLink = node.ParentNodeIndex == entry.ParentNodeIndex && node.NameIndex == entry.NameIndex;
             }
 
             public Attributes Attributes => _reader._nodes[NodeIndex].Attributes;
 
-            public string FullName => _reader.GetLinkFullName(NodeIndex, _entry.ParentNodeIndex, _entry.NameIndex);
+            public string FullName => _isPrimaryLink
+                ? Volatile.Read(ref _reader._fullPathCache[NodeIndex]) ?? _reader.GetNodeFullNameCore(NodeIndex)
+                : _reader.BuildLinkPath(_entry.ParentNodeIndex, _entry.NameIndex);
 
             public string? Name => _reader.GetNameFromIndex(_entry.NameIndex);
             public uint NodeIndex => _entry.NodeIndex;
