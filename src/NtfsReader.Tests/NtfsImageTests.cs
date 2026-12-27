@@ -53,6 +53,45 @@ public sealed class NtfsImageTests
     }
 
     [TestMethod]
+    [DataRow(RetrieveMode.Minimal)]
+    [DataRow(RetrieveMode.All)]
+    public void FilteredQueriesPreserveOrderAndLinkMetadata(RetrieveMode mode)
+    {
+        using var reader = OpenImage(mode);
+        var all = reader.GetNodes(@"C:\");
+        var visited = 0;
+        var matches = reader.GetNodes(@"C:\", info =>
+        {
+            var expected = all[visited++];
+            Assert.AreEqual(expected.NodeIndex, info.NodeIndex);
+            Assert.AreEqual(expected.ParentNodeIndex, info.ParentNodeIndex);
+            Assert.AreEqual(expected.Name, info.Name);
+            Assert.AreEqual(expected.Attributes, info.Attributes);
+            Assert.AreEqual(expected.Size, info.Size);
+            Assert.AreEqual(expected.RawTimestamps, info.RawTimestamps);
+            return info.Size >= 12 && !info.Attributes.HasFlag(Attributes.Directory);
+        });
+
+        Assert.AreEqual(all.Count, visited);
+        CollectionAssert.AreEqual(
+            all.Where(node => node.Size >= 12 && !node.Attributes.HasFlag(Attributes.Directory))
+                .Select(node => node.FullName).ToArray(),
+            matches.Select(node => node.FullName).ToArray());
+        CollectionAssert.AreEqual(all.Select(node => node.FullName).ToArray(),
+            reader.GetNodes(@"C:\", static _ => true).Select(node => node.FullName).ToArray());
+        Assert.AreEqual(0, reader.GetNodes(@"C:\", static _ => false).Count);
+        Assert.AreEqual(0, reader.GetNodes(@"D:\", static _ => throw new InvalidOperationException()).Count);
+        Assert.AreEqual(0, reader.GetNodes(@"C:\missing", static _ => throw new InvalidOperationException()).Count);
+        Assert.AreEqual(0, reader.GetNodes(@"C:\resident.txt", static _ => false).Count);
+        Assert.AreEqual(@"C:\resident.txt", reader.GetNodes(@"C:\resident.txt",
+            static info => info.Name == "resident.txt").Single().FullName);
+        Assert.ThrowsExactly<ArgumentNullException>(() => reader.GetNodes(@"C:\", null!));
+        Assert.ThrowsExactly<ArgumentNullException>(() => reader.GetNodes(null!, static _ => true));
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            reader.GetNodes(@"C:\", static _ => throw new InvalidOperationException()));
+    }
+
+    [TestMethod]
     public void BootFileHasPhysicalClusterZero()
     {
         using var reader = OpenImage(RetrieveMode.All);
@@ -111,6 +150,16 @@ public sealed class NtfsImageTests
         var a = reader.GetNodes(@"C:\a.txt").Single();
         var b = reader.GetNodes(@"C:\b.txt").Single();
         var c = reader.GetNodes(@"C:\Other\c.txt").Single();
+        var filtered = reader.GetNodes(@"C:\", info => info.NodeIndex == a.NodeIndex && info.Name != "a.txt");
+        CollectionAssert.AreEqual(
+            reader.GetNodes(@"C:\").Where(node => node.NodeIndex == a.NodeIndex && node.Name != "a.txt")
+                .Select(node => node.FullName).ToArray(), filtered.Select(node => node.FullName).ToArray());
+        Assert.AreEqual(2, filtered.Count);
+        Assert.AreEqual(@"C:\Other\c.txt", reader.GetNodes(@"C:\",
+            static info => !info.Attributes.HasFlag(Attributes.Directory) && info.FullName == @"C:\Other\c.txt")
+            .Single().FullName);
+        Assert.AreEqual(@"C:\README", reader.GetNodes(@"C:\", static info => info.Name == "README").Single().FullName);
+        Assert.AreEqual(@"C:\Readme", reader.GetNodes(@"C:\", static info => info.Name == "Readme").Single().FullName);
         Assert.AreEqual(a.NodeIndex, b.NodeIndex);
         Assert.AreEqual(a.NodeIndex, c.NodeIndex);
         Assert.AreEqual(a.ParentNodeIndex, b.ParentNodeIndex);
