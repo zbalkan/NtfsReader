@@ -8,6 +8,9 @@ namespace NtfsReader.Tests;
 [TestCategory("Unit")]
 public sealed class MftRangeTests
 {
+    private static readonly int[] SparseRunReadLengths = [512, 512];
+    private static readonly int[] RoundedReadLengths = [1024];
+
     [TestMethod]
     public void ReadsARecordAcrossTwoPhysicalFragmentsAndContinuesWithNextRecord()
     {
@@ -111,7 +114,7 @@ public sealed class MftRangeTests
         Assert.IsTrue(data.AsSpan(512, 512).ToArray().All(value => value == 0));
         Assert.IsTrue(data.AsSpan(1024, 512).ToArray().All(value => value == 10));
         CollectionAssert.AreEqual(new ulong[] { 4096, 5120 }, source.Offsets.ToArray());
-        CollectionAssert.AreEqual(new int[] { 512, 512 }, source.Lengths.ToArray());
+        CollectionAssert.AreEqual(SparseRunReadLengths, source.Lengths.ToArray());
     }
 
     [TestMethod]
@@ -124,7 +127,7 @@ public sealed class MftRangeTests
         Assert.IsTrue(data.AsSpan(0, 512).ToArray().All(value => value == 16));
         Assert.IsTrue(data.AsSpan(512, 512).ToArray().All(value => value == 17));
         CollectionAssert.AreEqual(new ulong[] { 8192 }, source.Offsets.ToArray());
-        CollectionAssert.AreEqual(new int[] { 1024 }, source.Lengths.ToArray());
+        CollectionAssert.AreEqual(RoundedReadLengths, source.Lengths.ToArray());
     }
 
     [TestMethod]
