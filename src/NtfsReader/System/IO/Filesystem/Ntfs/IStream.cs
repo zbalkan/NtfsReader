@@ -37,7 +37,9 @@ namespace System.IO.Filesystem.Ntfs
     /// <summary>
     /// In Ntfs, each node may have multiple streams.
     /// </summary>
+    #pragma warning disable CA1711 // NTFS data stream terminology and existing public API contract.
     public interface IStream
+    #pragma warning restore CA1711
     {
         int FragmentCount => Fragments?.Count ?? 0;
         IList<IFragment>? Fragments { get; }

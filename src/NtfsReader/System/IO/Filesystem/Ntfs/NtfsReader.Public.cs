@@ -288,6 +288,7 @@ namespace System.IO.Filesystem.Ntfs
 
             stopwatch.Stop();
 
+            #pragma warning disable CA1305 // Preserve current-culture formatting of the existing human-readable trace.
             Trace.WriteLine(
                 string.Format(
                     "{0} node{1} have been retrieved in {2} ms",
@@ -296,6 +297,7 @@ namespace System.IO.Filesystem.Ntfs
                     (float)stopwatch.ElapsedTicks / TimeSpan.TicksPerMillisecond
                 )
             );
+            #pragma warning restore CA1305
 
             return nodes;
         }
