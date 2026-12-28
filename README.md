@@ -88,6 +88,8 @@ dotnet test src/NtfsReader.slnx --configuration Release
 
 The library builds on Windows and Linux, but opening native volumes requires Windows. See [test fixtures](src/NtfsReader.Tests/Fixtures/README.md) to run the image and scale tests locally.
 
+See [performance measurements](PERFORMANCE.md) for benchmark results.
+
 ## Licence
 
 [LGPL-2.1-or-later](LICENSE). Originally developed by Danny Couture (2008), based on the work of Jeroen Kessels (JkDefrag).
