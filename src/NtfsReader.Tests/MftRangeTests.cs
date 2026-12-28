@@ -8,8 +8,9 @@ namespace NtfsReader.Tests;
 [TestCategory("Unit")]
 public sealed class MftRangeTests
 {
-    private static readonly int[] SparseRunReadLengths = [512, 512];
+    private static readonly int[] SplitReadLengths = [512, 512];
     private static readonly int[] RoundedReadLengths = [1024];
+    private static readonly int[] SequentialReadLengths = [512, 512, 1024];
 
     [TestMethod]
     public void ReadsARecordAcrossTwoPhysicalFragmentsAndContinuesWithNextRecord()
@@ -27,12 +28,14 @@ public sealed class MftRangeTests
             Reader.ReadMftRange(source, fragments, 3072, clusterSize, record, 1024, ref cursor);
             Assert.IsTrue(record.AsSpan(0, 512).ToArray().All(value => value == 10));
             Assert.IsTrue(record.AsSpan(512).ToArray().All(value => value == 2));
-            CollectionAssert.AreEqual(new ulong[] { 5120, 1024 }, source.Offsets.ToArray());
+            CollectionAssert.AreEqual(new ulong[] { 5120, 1024 }, source.Offsets);
+            CollectionAssert.AreEqual(SplitReadLengths, source.Lengths);
 
             Reader.ReadMftRange(source, fragments, 3072, clusterSize, record, 2048, ref cursor);
             Assert.IsTrue(record.AsSpan(0, 512).ToArray().All(value => value == 3));
             Assert.IsTrue(record.AsSpan(512).ToArray().All(value => value == 4));
-            CollectionAssert.AreEqual(new ulong[] { 5120, 1024, 1536 }, source.Offsets.ToArray());
+            CollectionAssert.AreEqual(new ulong[] { 5120, 1024, 1536 }, source.Offsets);
+            CollectionAssert.AreEqual(SequentialReadLengths, source.Lengths);
         }
     }
 
@@ -46,7 +49,8 @@ public sealed class MftRangeTests
 
         Reader.ReadMftRange(source, fragments, 3072, 512, chunk, 512, ref cursor);
 
-        CollectionAssert.AreEqual(new ulong[] { 4608 }, source.Offsets.ToArray());
+        CollectionAssert.AreEqual(new ulong[] { 4608 }, source.Offsets);
+        Assert.AreEqual(2048, source.Lengths.Single());
         Assert.IsTrue(chunk.AsSpan(0, 512).ToArray().All(value => value == 9));
         Assert.IsTrue(chunk.AsSpan(1536).ToArray().All(value => value == 12));
     }
@@ -64,13 +68,15 @@ public sealed class MftRangeTests
         foreach (var index in new[] { 0, 1, 2047, 4094 })
         {
             source.Offsets.Clear();
+            source.Lengths.Clear();
             var cursor = new Reader.MftReadCursor();
             Reader.ReadMftRange(source, fragments, 4096UL * clusterSize, clusterSize,
                 record, (ulong)index * clusterSize, ref cursor);
             CollectionAssert.AreEqual(new ulong[] {
                 (ulong)(8192 - index * 2) * clusterSize,
                 (ulong)(8192 - (index + 1) * 2) * clusterSize
-            }, source.Offsets.ToArray());
+            }, source.Offsets);
+            CollectionAssert.AreEqual(SplitReadLengths, source.Lengths);
             Assert.AreEqual((byte)(8192 - index * 2), record[0]);
             Assert.AreEqual((byte)(8192 - (index + 1) * 2), record[clusterSize]);
         }
@@ -113,8 +119,8 @@ public sealed class MftRangeTests
         Assert.IsTrue(data.AsSpan(0, 512).ToArray().All(value => value == 8));
         Assert.IsTrue(data.AsSpan(512, 512).ToArray().All(value => value == 0));
         Assert.IsTrue(data.AsSpan(1024, 512).ToArray().All(value => value == 10));
-        CollectionAssert.AreEqual(new ulong[] { 4096, 5120 }, source.Offsets.ToArray());
-        CollectionAssert.AreEqual(SparseRunReadLengths, source.Lengths.ToArray());
+        CollectionAssert.AreEqual(new ulong[] { 4096, 5120 }, source.Offsets);
+        CollectionAssert.AreEqual(SplitReadLengths, source.Lengths);
     }
 
     [TestMethod]
@@ -126,8 +132,8 @@ public sealed class MftRangeTests
         Assert.AreEqual(1024, data.Length);
         Assert.IsTrue(data.AsSpan(0, 512).ToArray().All(value => value == 16));
         Assert.IsTrue(data.AsSpan(512, 512).ToArray().All(value => value == 17));
-        CollectionAssert.AreEqual(new ulong[] { 8192 }, source.Offsets.ToArray());
-        CollectionAssert.AreEqual(RoundedReadLengths, source.Lengths.ToArray());
+        CollectionAssert.AreEqual(new ulong[] { 8192 }, source.Offsets);
+        CollectionAssert.AreEqual(RoundedReadLengths, source.Lengths);
     }
 
     [TestMethod]

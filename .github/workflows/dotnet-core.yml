@@ -71,7 +71,7 @@ jobs:
       - name: Restore
         run: dotnet restore src/NtfsReader.slnx
       - name: Build
-        run: dotnet build src/NtfsReader.slnx --configuration Release --no-restore
+        run: dotnet build src/NtfsReader.slnx --configuration Release --no-restore -warnaserror
       - name: Test
         id: test
         env:

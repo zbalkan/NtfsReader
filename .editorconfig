@@ -119,20 +119,8 @@ csharp_style_inlined_variable_declaration = true:suggestion
 csharp_style_deconstructed_variable_declaration = true:suggestion
 csharp_style_prefer_range_operator = false:suggestion
 
-# CS8767: Nullability of reference types in type of parameter doesn't match implicitly implemented member (possibly because of nullability attributes).
-dotnet_diagnostic.CS8767.severity = silent
-
-# U2U1002: Method can be declared static
-dotnet_diagnostic.U2U1002.severity = silent
-
 # CA1822: Mark members as static
 dotnet_diagnostic.CA1822.severity = silent
-
-# CA2211: Non-constant fields should not be visible
-dotnet_diagnostic.CA2211.severity = silent
-
-# CA2208: Instantiate argument exceptions correctly
-dotnet_diagnostic.CA2208.severity = silent
 
 [*.{cs,vb}]
 dotnet_style_operator_placement_when_wrapping = beginning_of_line
