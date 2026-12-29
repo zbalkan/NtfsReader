@@ -1,8 +1,8 @@
 # Performance
 
-The accepted production source is [`c5d6e5f`](https://github.com/zbalkan/NtfsReader/commit/c5d6e5f00058345a77fc2cb68a3945293f425ffb), including the optional metadata predicate overload. The experimental programme concluded on 29 December 2026. The previous indexed baseline was [`641ad93`](https://github.com/zbalkan/NtfsReader/commit/641ad93e64b8a54c2be2fcc46147fffbc222a1f9).
+The latest performance-qualified production source is [`c5d6e5f`](https://github.com/zbalkan/NtfsReader/commit/c5d6e5f00058345a77fc2cb68a3945293f425ffb), including the optional metadata predicate overload. The experimental programme concluded on 29 December 2026. The previous indexed baseline was [`641ad93`](https://github.com/zbalkan/NtfsReader/commit/641ad93e64b8a54c2be2fcc46147fffbc222a1f9).
 
-## Current implementation
+## Latest measured implementation
 
 [Final isolation run 52502205373](https://github.com/zbalkan/NtfsReader/actions/runs/52502205373) measured candidate, pinned master and identical control on .NET 10.0.16 with GitHub-hosted Windows and Linux runners. All eight configurations completed; all 1,152 results (384 three-way matched groups) passed identity checks, including hardlink fingerprints and scan I/O. Candidate medians are reported below. Each scenario uses 12 fresh processes per variant with rotated order. The fixtures are synthetic NTFS images read through a file-backed volume reader; OS caches were not explicitly flushed.
 
@@ -104,4 +104,8 @@ The experiments assessed whether these costs could be reduced without sacrificin
 
 These are separate benchmark measurements, not directly comparable with the file-backed image timings above.
 
-Synthetic results do not establish native live-volume, VSS, fragmented-stream or physical storage performance. The historical Linux measurements exercise the parser and internal file-backed image reader, not the Windows-only native volume-opening API. The portable public `OpenImage` factory was introduced later; these measurements are not a benchmark of the new factory or macOS.
+## Cross-platform support
+
+The [`3300585`](https://github.com/zbalkan/NtfsReader/commit/3300585cf09b3f7bb4d48633f57c1cb75ea33090) change exposes the existing parser through `OpenImage` and targets `net10.0`. [Cross-platform correctness qualification 52507846755](https://github.com/zbalkan/NtfsReader/actions/runs/52507846755) passed on Windows (109 passed, 1 platform skip), Ubuntu (108 passed, 2 platform skips) and macOS (108 passed, 2 platform skips). Native volume access remains Windows-only.
+
+This qualification establishes correctness, not a new performance baseline. The measurements above used the internal file-backed source on Windows and Linux; the public factory and macOS have not been independently benchmarked. Synthetic results do not establish native live-volume, VSS, fragmented-stream or physical storage performance.

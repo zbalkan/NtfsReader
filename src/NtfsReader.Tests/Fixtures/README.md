@@ -1,8 +1,8 @@
 # Test fixtures
 
-Run the following commands from the repository root on Linux with the .NET 10 SDK, ntfs-3g, FUSE, Python 3 and sudo available. The generators create new regular image files; they do not format host volumes.
+The fixture generators run on Linux with ntfs-3g, FUSE, Python 3 and sudo available. They create new regular image files; they do not format host volumes. Image tests run on Windows, Linux and macOS with the .NET 10 SDK. Run commands from the repository root.
 
-## Image tests
+## Generate fixtures on Linux
 
 ```sh
 fixture_dir=$(mktemp -d)
@@ -14,7 +14,26 @@ bash src/NtfsReader.Tests/Fixtures/generate-links.sh "$fixture_dir/links"
 NTFSREADER_TEST_IMAGE="$fixture_dir/volume.ntfs" dotnet test src/NtfsReader.slnx --configuration Release --filter "TestCategory!=Scale"
 ```
 
-The images cover resident and non-resident files, sector and cluster sizes, hard links, case-distinct names and compression. CI uses the same generated images on Windows and Linux. Tests requiring an image are skipped when the environment variable is unset.
+The images cover resident and non-resident files, sector and cluster sizes, hard links, case-distinct names and compression. CI generates the fixtures once on Ubuntu and uses the same images on Windows, Linux and macOS. Tests requiring an image are skipped when the environment variable is unset.
+
+## Run with existing fixtures
+
+Copy or extract the entire fixture directory, including its `4kn`, `small-clusters`, `large-clusters` and `links` subdirectories. Set `NTFSREADER_TEST_IMAGE` to the baseline `volume.ntfs` file.
+
+Linux / macOS:
+
+```sh
+NTFSREADER_TEST_IMAGE=/path/to/fixtures/volume.ntfs dotnet test src/NtfsReader.slnx --configuration Release --filter "TestCategory!=Scale"
+```
+
+Windows (PowerShell):
+
+```powershell
+$env:NTFSREADER_TEST_IMAGE = 'C:\fixtures\volume.ntfs'
+dotnet test src/NtfsReader.slnx --configuration Release --filter "TestCategory!=Scale"
+```
+
+Native volume interop tests run only on Windows; the non-Windows guard test runs only on Linux and macOS. Public image tests exercise `OpenImage`, including source closure and logical root handling.
 
 ## Scale tests
 
@@ -26,4 +45,4 @@ NTFSREADER_SCALE_IMAGE="$scale_dir/volume.ntfs" dotnet test src/NtfsReader.slnx 
 
 Use `1000000` instead of `60000` for the million-file corpus. The manually dispatched NTFS scale qualification workflow also supports both sizes.
 
-Image tests do not establish native VSS reliability; validating VSS requires a Windows volume and externally managed snapshot.
+Scale fixtures are generated on Linux; the scale suite uses the corresponding volume image and independent `manifest.tsv`. Image tests do not qualify native Linux or macOS block devices or native Windows VSS reliability. Validating VSS requires a Windows volume and externally managed snapshot.

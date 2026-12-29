@@ -1,12 +1,18 @@
 # NtfsReader
 
-Read-only .NET library for enumerating files and directories on NTFS volumes directly from the Master File Table (MFT).
+Cross-platform, read-only .NET library for enumerating files and directories on NTFS volumes directly from the Master File Table (MFT).
 
 ## Requirements
 
 - .NET 10 (`net10.0` or a compatible target).
-- Raw NTFS volume images: Windows, Linux and macOS.
-- Native mounted volumes and VSS snapshots: Windows only, with permission to read the raw volume (typically Administrator privileges).
+- Read permission for the source image, or permission to access a raw Windows volume (typically Administrator privileges).
+
+| Source | Windows | Linux | macOS |
+| --- | --- | --- | --- |
+| Raw NTFS volume image (`OpenImage`) | Yes | Yes | Yes |
+| Mounted volumes, Win32 device paths and VSS snapshots | Yes | No | No |
+
+Native volume access is Windows-only; native Linux and macOS block-device access is not supported. The same parser, metadata and query APIs are used for both supported source types.
 
 ## Usage
 
@@ -44,9 +50,9 @@ foreach (INode node in reader.GetNodes(@"C:\Data"))
 }
 ```
 
-Supply an uncompressed raw NTFS volume image starting at the NTFS boot sector, not a whole partitioned disk or a VHD/VHDX/E01 container. Keep the image unchanged during the scan. The logical root (`C:` here) identifies paths inside the image, independently of the host filesystem. Returned paths retain NTFS/Windows separators on every platform. Native volume/device constructors remain Windows-only.
+Supply an uncompressed raw NTFS volume image starting at the NTFS boot sector, not a whole partitioned disk or a VHD/VHDX/E01 container. Keep the image unchanged during the scan; opening it does not create a snapshot. Ordinary image files need no administrative privileges if the process has read permission. The logical root (`C:` here) identifies paths inside the image, independently of the host filesystem. Returned paths retain NTFS/Windows separators on every platform. Native volume/device constructors remain Windows-only.
 
-Construction scans the volume and closes the volume handle. Subsequent queries use the metadata retained in memory. `GetNodes` enumerates descendants of a drive root or directory; wildcards are not supported and the volume root is excluded.
+Construction (including `OpenImage`) scans the source and closes it before returning, even on failure. Subsequent queries use the metadata retained in memory. `GetNodes` enumerates descendants of a drive root or directory; wildcards are not supported and the volume root is excluded.
 
 ### Filtered queries
 
@@ -79,7 +85,7 @@ Use `GetNodePaths(node.NodeIndex)` for all paths to a node. `GetNodes` returns s
 
 ### Consistency and errors
 
-Live-volume scans are not point-in-time snapshots. Use an externally managed VSS snapshot when consistent volume metadata is required:
+On Windows, live-volume scans are not point-in-time snapshots. Use an externally managed VSS snapshot when consistent volume metadata is required:
 
 ```csharp
 using var reader = new NtfsReader(
@@ -89,13 +95,11 @@ using var reader = new NtfsReader(
 
 Supply the device path without a trailing backslash and keep the snapshot alive until the constructor completes.
 
-`BestEffort` is the default volume sharing mode; `DenyConcurrentWrites` is unsupported. Strict scanning is the default. To allow recoverable record omissions:
+For Windows native access, `BestEffort` is the default volume sharing mode; `DenyConcurrentWrites` is unsupported. Strict scanning is the default for all sources. To allow recoverable record omissions when reading an image:
 
 ```csharp
-using var reader = new NtfsReader(
-    new DriveInfo(@"C:\"),
-    RetrieveMode.StandardInformations,
-    VolumeReadConsistency.BestEffort,
+using var reader = NtfsReader.OpenImage(
+    "volume.ntfs", "C:", RetrieveMode.StandardInformations,
     ScanErrorMode.Tolerant);
 
 foreach (var issue in reader.Skipped)
@@ -104,7 +108,7 @@ foreach (var issue in reader.Skipped)
 }
 ```
 
-Check `IsComplete` for detected omissions; it does not guarantee snapshot consistency. I/O and fundamental MFT failures remain fatal. The explicit error-policy constructors also accept a `CancellationToken`.
+Check `IsComplete` for detected omissions; it does not guarantee snapshot consistency. I/O and fundamental MFT failures remain fatal. `OpenImage` and the explicit Windows error-policy constructors accept a `CancellationToken`. Windows native constructors throw `PlatformNotSupportedException` on other platforms.
 
 `GetNodesParallel` has been removed; use `GetNodes` instead. Use `MftBitmap` rather than the obsolete `VolumeBitmap` alias.
 
@@ -117,7 +121,7 @@ dotnet build src/NtfsReader.slnx --configuration Release
 dotnet test src/NtfsReader.slnx --configuration Release
 ```
 
-CI builds and tests the image API on Windows, Linux and macOS. Opening native volumes requires Windows. See [test fixtures](src/NtfsReader.Tests/Fixtures/README.md) to run the image and scale tests locally.
+CI builds and tests the image API on Windows, Linux and macOS using the same NTFS fixtures; Windows-only volume tests run on Windows. The [cross-platform qualification](https://github.com/zbalkan/NtfsReader/actions/runs/52507846755) passed on all three platforms. See [test fixtures](src/NtfsReader.Tests/Fixtures/README.md) for running the image and scale tests locally.
 
 See [performance measurements](PERFORMANCE.md) for benchmark results.
 
