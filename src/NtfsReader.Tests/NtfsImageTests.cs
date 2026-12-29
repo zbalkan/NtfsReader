@@ -34,6 +34,33 @@ public sealed class NtfsImageTests
     [TestMethod]
     [DataRow(RetrieveMode.Minimal)]
     [DataRow(RetrieveMode.All)]
+    public void PublicImageFactoryUsesLogicalRootAndClosesSource(RetrieveMode mode)
+    {
+        var path = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            Assert.Inconclusive("Set NTFSREADER_TEST_IMAGE to a generated fixture.");
+        }
+
+        Assert.IsNotNull(path);
+        var copy = Path.GetTempFileName();
+        try
+        {
+            File.Copy(path, copy, overwrite: true);
+            using var reader = Reader.OpenImage(copy, "D:", mode);
+            using var exclusive = new FileStream(copy, FileMode.Open, FileAccess.Read, FileShare.None);
+            AssertFile(reader, @"D:\resident.txt", 12UL, mode);
+            Assert.AreEqual(0, reader.GetNodes(@"C:\resident.txt").Count);
+        }
+        finally
+        {
+            File.Delete(copy);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(RetrieveMode.Minimal)]
+    [DataRow(RetrieveMode.All)]
     public void RootQueriesIncludeKnownFilesAndMftButNotRootPseudoEntry(RetrieveMode mode)
     {
         using var reader = OpenImage(mode);
@@ -107,7 +134,7 @@ public sealed class NtfsImageTests
 
         Assert.IsNotNull(baseline);
         var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(baseline))!, "links", "volume.ntfs");
-        using var reader = new Reader(new ImageVolumeReader(path), "C:", mode);
+        using var reader = Reader.OpenImage(path, "C:", mode);
         var a = reader.GetNodes(@"C:\a.txt").Single();
         var b = reader.GetNodes(@"C:\b.txt").Single();
         var c = reader.GetNodes(@"C:\Other\c.txt").Single();
@@ -158,7 +185,7 @@ public sealed class NtfsImageTests
         }
         Assert.IsNotNull(baseline);
         var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(baseline))!, "links", "volume.ntfs");
-        using var reader = new Reader(new ImageVolumeReader(path), "C:", mode);
+        using var reader = Reader.OpenImage(path, "C:", mode);
         var root = reader.GetNodes(@"C:\");
         CollectionAssert.AreEqual(root.Select(n => n.FullName).ToArray(),
             reader.GetNodes(@"C:\", static (_, _, _) => true).Select(n => n.FullName).ToArray());
@@ -409,7 +436,7 @@ public sealed class NtfsImageTests
 
         Assert.IsNotNull(baseline);
         var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(baseline))!, "links", "volume.ntfs");
-        using var reader = new Reader(new ImageVolumeReader(path), "C:", RetrieveMode.All);
+        using var reader = Reader.OpenImage(path, "C:", RetrieveMode.All);
         const string filePath = @"C:\Compressed\data.bin";
         AssertFile(reader, filePath, 18UL * 65536, RetrieveMode.All);
         var node = reader.GetNodes(filePath).Single();
@@ -431,7 +458,7 @@ public sealed class NtfsImageTests
 
         Assert.IsNotNull(baseline);
         var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(baseline))!, "links", "volume.ntfs");
-        using var original = new Reader(new ImageVolumeReader(path), "C:", RetrieveMode.All);
+        using var original = Reader.OpenImage(path, "C:", RetrieveMode.All);
         var directory = original.GetNodes(@"C:\Other").Single(node => node.Name == "Other");
         var linkedFile = original.GetNodes(@"C:\a.txt").Single();
         var offset = original.DiskInfo.MftStartLcn * original.DiskInfo.BytesPerCluster +
@@ -453,7 +480,7 @@ public sealed class NtfsImageTests
     public void TolerantScanKeepsTheLaterRecordOfAReplacedFile()
     {
         var path = LinksImagePath();
-        using var original = new Reader(new ImageVolumeReader(path), "C:", RetrieveMode.All);
+        using var original = Reader.OpenImage(path, "C:", RetrieveMode.All);
         var earlier = original.GetNodes(@"C:\README").Single();
         var later = original.GetNodes(@"C:\Readme").Single();
         Assert.IsTrue(earlier.NodeIndex < later.NodeIndex);
@@ -473,7 +500,7 @@ public sealed class NtfsImageTests
     public void TolerantScanOmitsTheContentOfAReplacedDirectory()
     {
         var path = LinksImagePath();
-        using var original = new Reader(new ImageVolumeReader(path), "C:", RetrieveMode.All);
+        using var original = Reader.OpenImage(path, "C:", RetrieveMode.All);
         var directory = original.GetNodes(@"C:\Other").Single(node => node.Name == "Other");
         var linkedFile = original.GetNodes(@"C:\Other\c.txt").Single();
         Assert.IsTrue(directory.NodeIndex < linkedFile.NodeIndex);
@@ -540,7 +567,7 @@ public sealed class NtfsImageTests
         }
 
         Assert.IsNotNull(path);
-        return new Reader(new ImageVolumeReader(path), "C:", mode, scanErrorMode);
+        return Reader.OpenImage(path, "C:", mode, scanErrorMode);
     }
 
     private static void AssertFile(Reader reader, string path, ulong size, RetrieveMode mode)

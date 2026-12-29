@@ -9,6 +9,25 @@ namespace NtfsReader.Tests;
 public sealed class VolumeReaderTests
 {
     [TestMethod]
+    public void PublicImageFactoryClosesSourceOnParsingFailure()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, new byte[4096]);
+            Assert.ThrowsExactly<NtfsException>(() =>
+            {
+                using var reader = Reader.OpenImage(path, "C:", RetrieveMode.Minimal);
+            });
+            using var exclusive = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [TestMethod]
     public void FailedParsingDisposesVolumeSource()
     {
         var source = new TestVolumeReader();

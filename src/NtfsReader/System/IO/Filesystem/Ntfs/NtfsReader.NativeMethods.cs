@@ -81,6 +81,11 @@ namespace System.IO.Filesystem.Ntfs
                 throw new NotSupportedException("Windows requires write sharing when opening a volume. Use a VSS snapshot for point-in-time consistency.");
             }
 
+            if (!OperatingSystem.IsWindows())
+            {
+                throw new PlatformNotSupportedException("Win32 volume access requires Windows. Use OpenImage for a raw NTFS image.");
+            }
+
             var handle = CreateFile(normalizedVolumeDevicePath, FileAccess.Read, FileShare.All,
                 IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero);
 

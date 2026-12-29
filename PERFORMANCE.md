@@ -104,4 +104,4 @@ The experiments assessed whether these costs could be reduced without sacrificin
 
 These are separate benchmark measurements, not directly comparable with the file-backed image timings above.
 
-Synthetic results do not establish native live-volume, VSS, fragmented-stream or physical storage performance. Linux measurements exercise the parser and image reader, not the Windows-only public volume-opening API.
+Synthetic results do not establish native live-volume, VSS, fragmented-stream or physical storage performance. The historical Linux measurements exercise the parser and internal file-backed image reader, not the Windows-only native volume-opening API. The portable public `OpenImage` factory was introduced later; these measurements are not a benchmark of the new factory or macOS.

@@ -9,6 +9,28 @@ namespace NtfsReader.Tests;
 public sealed class WindowsInteropTests
 {
     [TestMethod]
+    public void NativeVolumeApisRejectNonWindows()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("Requires a non-Windows platform.");
+        }
+
+        Assert.ThrowsExactly<PlatformNotSupportedException>(() =>
+            Reader.ResolveVolumeDevicePath(new DriveInfo("/")));
+        Assert.ThrowsExactly<PlatformNotSupportedException>(() =>
+        {
+            using var source = Reader.OpenVolume(@"\\.\C:", "C:", VolumeReadConsistency.BestEffort);
+        });
+#pragma warning disable CA1416 // Verify the runtime guard on the intentionally unsupported platform.
+        Assert.ThrowsExactly<PlatformNotSupportedException>(() =>
+        {
+            using var reader = new Reader(@"\\.\C:", "C:");
+        });
+#pragma warning restore CA1416
+    }
+
+    [TestMethod]
     public void ResolveMountedSystemVolumeReturnsVolumeGuidPath()
     {
         if (!OperatingSystem.IsWindows())

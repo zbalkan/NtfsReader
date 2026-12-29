@@ -31,6 +31,7 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Threading;
 
 namespace System.IO.Filesystem.Ntfs
@@ -43,7 +44,7 @@ namespace System.IO.Filesystem.Ntfs
     /// particularly when browsing really big directories.
     /// </para>
     /// </summary>
-    /// <remarks>Admnistrator rights are required in order to use this method.</remarks>
+    /// <remarks>Native Windows volume access requires suitable privileges. Raw NTFS image files can be read on any supported platform.</remarks>
     public partial class NtfsReader
     {
         /// <summary>
@@ -56,6 +57,7 @@ namespace System.IO.Filesystem.Ntfs
         /// use the device-path overload with a VSS snapshot for forensic or backup-grade consistency.
         /// </param>
         /// <remarks>Streams & Fragments are expensive to store in memory, if you don't need them, don't retrieve them.</remarks>
+        [SupportedOSPlatform("windows")]
         public NtfsReader(
             DriveInfo driveInfo,
             RetrieveMode retrieveMode = RetrieveMode.StandardInformations,
@@ -78,6 +80,7 @@ namespace System.IO.Filesystem.Ntfs
         /// </param>
         /// <param name="retrieveMode">Information to retrieve from each node while scanning the disk. StandardInformation is the default.</param>
         /// <param name="consistency">Controls sharing of the raw volume handle.</param>
+        [SupportedOSPlatform("windows")]
         public NtfsReader(
             string volumeDevicePath,
             string logicalDriveRoot,
@@ -89,6 +92,7 @@ namespace System.IO.Filesystem.Ntfs
 
         /// <summary>Initializes a mounted volume scan with an explicit record error policy.</summary>
         /// <exception cref="OperationCanceledException">The scan was cancelled.</exception>
+        [SupportedOSPlatform("windows")]
         public NtfsReader(DriveInfo driveInfo, RetrieveMode retrieveMode,
             VolumeReadConsistency consistency, ScanErrorMode scanErrorMode, CancellationToken cancellationToken = default)
             : this(ResolveVolumeDevicePath(driveInfo), driveInfo.Name,
@@ -98,10 +102,43 @@ namespace System.IO.Filesystem.Ntfs
 
         /// <summary>Initializes a device-path scan with an explicit record error policy.</summary>
         /// <exception cref="OperationCanceledException">The scan was cancelled.</exception>
+        [SupportedOSPlatform("windows")]
         public NtfsReader(string volumeDevicePath, string logicalDriveRoot, RetrieveMode retrieveMode,
             VolumeReadConsistency consistency, ScanErrorMode scanErrorMode, CancellationToken cancellationToken = default)
             : this(OpenVolume(volumeDevicePath, logicalDriveRoot, consistency), logicalDriveRoot, retrieveMode, scanErrorMode, cancellationToken)
         {
+        }
+
+        /// <summary>
+        /// Reads an uncompressed raw NTFS volume image from a file, starting at its boot sector.
+        /// The image must remain unchanged during construction; this method does not create a snapshot.
+        /// </summary>
+        /// <param name="imagePath">The host filesystem path to the raw NTFS volume image.</param>
+        /// <param name="logicalDriveRoot">The logical root for NTFS queries and returned paths, for example <c>C:</c>.</param>
+        /// <param name="retrieveMode">The metadata to retrieve.</param>
+        /// <param name="scanErrorMode">The record error policy.</param>
+        /// <param name="cancellationToken">Cancels the scan.</param>
+        public static NtfsReader OpenImage(string imagePath, string logicalDriveRoot,
+            RetrieveMode retrieveMode = RetrieveMode.StandardInformations,
+            ScanErrorMode scanErrorMode = ScanErrorMode.Strict, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(imagePath);
+            return new NtfsReader(new ImageVolumeReader(imagePath), logicalDriveRoot,
+                retrieveMode, scanErrorMode, cancellationToken);
+        }
+
+        private sealed class ImageVolumeReader(string imagePath) : IVolumeReader
+        {
+            private readonly FileStream _stream = new(imagePath, global::System.IO.FileMode.Open,
+                global::System.IO.FileAccess.Read, global::System.IO.FileShare.Read);
+
+            public void ReadExactly(Span<byte> destination, ulong offset)
+            {
+                _stream.Position = checked((long)offset);
+                _stream.ReadExactly(destination);
+            }
+
+            public void Dispose() => _stream.Dispose();
         }
 
         /// <summary>Records omitted by tolerant recovery. An empty list does not imply snapshot consistency.</summary>
@@ -160,6 +197,10 @@ namespace System.IO.Filesystem.Ntfs
         internal static unsafe string ResolveVolumeDevicePath(DriveInfo driveInfo)
         {
             ArgumentNullException.ThrowIfNull(driveInfo);
+            if (!OperatingSystem.IsWindows())
+            {
+                throw new PlatformNotSupportedException("Mounted volume resolution requires Windows. Use OpenImage for a raw NTFS image.");
+            }
 
             Span<char> volumeNameBuffer = stackalloc char[1024];
             fixed (char* buffer = volumeNameBuffer)

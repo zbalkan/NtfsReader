@@ -1,11 +1,12 @@
 # NtfsReader
 
-Read-only .NET library for enumerating files and directories on Windows NTFS volumes directly from the Master File Table (MFT).
+Read-only .NET library for enumerating files and directories on NTFS volumes directly from the Master File Table (MFT).
 
 ## Requirements
 
-- Windows with permission to read the raw NTFS volume (typically Administrator privileges).
-- .NET 10, targeting `net10.0-windows10.0.17763.0` or a compatible Windows target.
+- .NET 10 (`net10.0` or a compatible target).
+- Raw NTFS volume images: Windows, Linux and macOS.
+- Native mounted volumes and VSS snapshots: Windows only, with permission to read the raw volume (typically Administrator privileges).
 
 ## Usage
 
@@ -14,6 +15,8 @@ Reference [NtfsReader.csproj](src/NtfsReader/NtfsReader.csproj) from your applic
 ```sh
 dotnet add MyApp.csproj reference path/to/NtfsReader/src/NtfsReader/NtfsReader.csproj
 ```
+
+### Windows native volume
 
 ```csharp
 using System;
@@ -27,6 +30,21 @@ foreach (INode node in reader.GetNodes(@"C:\Data"))
     Console.WriteLine($"{node.FullName} - {node.Size:N0} bytes");
 }
 ```
+
+### Raw volume image (cross-platform)
+
+```csharp
+using System;
+using System.IO.Filesystem.Ntfs;
+
+using var reader = NtfsReader.OpenImage("volume.ntfs", "C:", RetrieveMode.Minimal);
+foreach (INode node in reader.GetNodes(@"C:\Data"))
+{
+    Console.WriteLine(node.FullName);
+}
+```
+
+Supply an uncompressed raw NTFS volume image starting at the NTFS boot sector, not a whole partitioned disk or a VHD/VHDX/E01 container. Keep the image unchanged during the scan. The logical root (`C:` here) identifies paths inside the image, independently of the host filesystem. Returned paths retain NTFS/Windows separators on every platform. Native volume/device constructors remain Windows-only.
 
 Construction scans the volume and closes the volume handle. Subsequent queries use the metadata retained in memory. `GetNodes` enumerates descendants of a drive root or directory; wildcards are not supported and the volume root is excluded.
 
@@ -99,7 +117,7 @@ dotnet build src/NtfsReader.slnx --configuration Release
 dotnet test src/NtfsReader.slnx --configuration Release
 ```
 
-The library builds on Windows and Linux, but opening native volumes requires Windows. See [test fixtures](src/NtfsReader.Tests/Fixtures/README.md) to run the image and scale tests locally.
+CI builds and tests the image API on Windows, Linux and macOS. Opening native volumes requires Windows. See [test fixtures](src/NtfsReader.Tests/Fixtures/README.md) to run the image and scale tests locally.
 
 See [performance measurements](PERFORMANCE.md) for benchmark results.
 
