@@ -71,6 +71,16 @@ The final experiments on [leaf lookup](https://github.com/zbalkan/NtfsReader/act
 | Retained after scan (MiB) | 76.9 → 166.1 | 107.9 → 231.0 |
 | Retained after full paths (MiB) | 230.1 → 303.8 | 261.1 → 368.8 |
 
-The trade-offs are slower scans, greater retained memory and slower repeated full-path access. The 60k workloads also regressed in combined scan and first enumeration (280 → 300 ms Minimal, 279 → 300 ms All). These are separate benchmark measurements, not directly comparable with the file-backed image timings above.
+### Accepted trade-offs and justification
+
+Master was selected as the production baseline, not because it is faster in every scenario, but because it offers the preferred balance of correctness, query performance and implementation complexity. The indexed hierarchy enables direct root-scoped traversal, preserves hardlink paths and supports repeated queries without rereading the image. This requires upfront construction work and additional retained state.
+
+The direct comparison at one million files shows why this trade-off was accepted: first full enumeration is about 68% faster, warm listing about 89% faster, and a 500-file subtree query is approximately 270–290 times faster. Combined scan and first enumeration latency falls by about 10–12%, while combined allocations fall by 46–58%. These gains align with the intended use of the library: scan once, then retrieve relevant subsets or perform multiple queries.
+
+The cost is explicit: initial scans are approximately 8–10% slower, retained memory after scanning is more than twice that of the original implementation, and repeated full-path access is approximately 43–45% slower. At 60k files, combined scan and first enumeration also increased from 280 to 300 ms (Minimal) and from 279 to 300 ms (All). Consequently, the original implementation can be preferable for small, single-pass workloads or where retained memory is the dominant constraint. No universal performance improvement is claimed.
+
+The experiments assessed whether these costs could be reduced without sacrificing the established query benefits, correctness or API compatibility. None of the tested alternatives demonstrated a consistent improvement across the required workload and consumer matrix without another regression. Further complexity was therefore not justified. The historical regressions are consciously accepted against the original implementation; the strict no-regression criterion remains in effect for new changes against the accepted master baseline. This distinction does not retroactively label the historical comparison a no-regression pass.
+
+These are separate benchmark measurements, not directly comparable with the file-backed image timings above.
 
 Synthetic results do not establish native live-volume, VSS, fragmented-stream or physical storage performance. Linux measurements exercise the parser and image reader, not the Windows-only public volume-opening API.
