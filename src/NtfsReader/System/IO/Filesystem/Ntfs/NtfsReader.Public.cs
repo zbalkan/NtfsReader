@@ -379,6 +379,46 @@ namespace System.IO.Filesystem.Ntfs
             return nodes;
         }
 
+        /// <summary>
+        /// Enumerates the indexed subtree and returns paths matching a predicate over the node.
+        /// The predicate is called once per path, including distinct hard-link paths, and does not prune descendants.
+        /// Full paths are computed lazily when accessed.
+        /// </summary>
+        /// <param name="rootPath">The root path that limits the search, as in <see cref="GetNodes(string)"/>.</param>
+        /// <param name="predicate">A predicate over the node, including its record number and full path.</param>
+        /// <returns>Matching nodes in the same deterministic order as unfiltered enumeration.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="rootPath"/> or <paramref name="predicate"/> is null.</exception>
+        public List<INode> GetNodes(string rootPath, Func<INode, bool> predicate)
+        {
+            ArgumentNullException.ThrowIfNull(rootPath);
+            ArgumentNullException.ThrowIfNull(predicate);
+            var stopwatch = Stopwatch.StartNew();
+            var nodes = new List<INode>();
+            if (TryResolveRootPath(rootPath, out var rootEntry))
+            {
+                foreach (var entry in EnumerateSubtree(rootEntry))
+                {
+                    if (entry.NodeIndex == ROOT_DIRECTORY || entry.NameIndex == 0)
+                    {
+                        continue;
+                    }
+                    var node = new NodeWrapper(this, entry);
+                    if (predicate(node))
+                    {
+                        nodes.Add(node);
+                    }
+                }
+            }
+
+            stopwatch.Stop();
+            Trace.WriteLine(string.Format(
+                "{0} node{1} have been retrieved in {2} ms",
+                nodes.Count,
+                nodes.Count > 1 ? "s" : string.Empty,
+                (float)stopwatch.ElapsedTicks / TimeSpan.TicksPerMillisecond));
+            return nodes;
+        }
+
         #region IDisposable Members
 
         public void Dispose()

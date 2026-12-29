@@ -207,7 +207,131 @@ public sealed class NtfsImageTests
             .Select(n => n.FullName).ToArray(), files.Select(n => n.FullName).ToArray());
         Assert.IsTrue(files.Any(n => n.FullName == @"C:\Other\c.txt"));
         Assert.ThrowsExactly<ArgumentNullException>(() => reader.GetNodes(null!, static (_, _, _) => true));
-        Assert.ThrowsExactly<ArgumentNullException>(() => reader.GetNodes(@"C:\", null!));
+        Assert.ThrowsExactly<ArgumentNullException>(() => reader.GetNodes(@"C:\", (Func<string?, Attributes, ulong, bool>)null!));
+    }
+
+    [TestMethod]
+    [DataRow("", RetrieveMode.Minimal)]
+    [DataRow("", RetrieveMode.All)]
+    [DataRow("4kn", RetrieveMode.Minimal)]
+    [DataRow("4kn", RetrieveMode.All)]
+    [DataRow("small-clusters", RetrieveMode.Minimal)]
+    [DataRow("small-clusters", RetrieveMode.All)]
+    [DataRow("large-clusters", RetrieveMode.Minimal)]
+    [DataRow("large-clusters", RetrieveMode.All)]
+    [DataRow("links", RetrieveMode.Minimal)]
+    [DataRow("links", RetrieveMode.All)]
+    public void NodePredicateMatchesLinqOnEveryImage(string fixture, RetrieveMode mode)
+    {
+        var baseline = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
+        if (string.IsNullOrWhiteSpace(baseline))
+        {
+            Assert.Inconclusive("Set NTFSREADER_TEST_IMAGE to a generated fixture.");
+        }
+
+        Assert.IsNotNull(baseline);
+        var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(baseline))!, fixture, "volume.ntfs");
+        using var reader = Reader.OpenImage(path, "C:", mode);
+        var root = reader.GetNodes(@"C:\");
+        static (uint Index, string Path) Identity(INode node) => (node.NodeIndex, node.FullName);
+        static bool Select(INode node) => node.NodeIndex >= 24 &&
+            !node.FullName.StartsWith(@"C:\Other\", StringComparison.OrdinalIgnoreCase) &&
+            (node.Attributes & Attributes.Directory) == 0 &&
+            !node.FullName.EndsWith(".bin", StringComparison.OrdinalIgnoreCase);
+
+        CollectionAssert.AreEqual(root.Select(Identity).ToArray(),
+            reader.GetNodes(@"C:\", static _ => true).Select(Identity).ToArray());
+        var expected = root.Where(Select).Select(Identity).ToArray();
+        var actual = reader.GetNodes(@"C:\", Select).Select(Identity).ToArray();
+        Assert.IsTrue(expected.Length > 0);
+        CollectionAssert.AreEqual(expected, actual);
+        Assert.IsFalse(actual.Any(item => item.Index < 24));
+        Assert.AreEqual(0, reader.GetNodes(@"C:\", static _ => false).Count);
+        Assert.AreEqual(0, reader.GetNodes(@"C:\missing", static _ => true).Count);
+        Assert.AreEqual(0, reader.GetNodes(@"D:\", static _ => true).Count);
+    }
+
+    [TestMethod]
+    [DataRow(RetrieveMode.Minimal)]
+    [DataRow(RetrieveMode.All)]
+    public void NodePredicateVisitsEveryHardLinkAndDoesNotPruneDirectories(RetrieveMode mode)
+    {
+        using var reader = Reader.OpenImage(LinksImagePath(), "C:", mode);
+        var root = reader.GetNodes(@"C:\");
+        var linkedIndex = reader.GetNodes(@"C:\a.txt").Single().NodeIndex;
+        var visited = new List<INode>();
+        var result = reader.GetNodes(@"C:\", node =>
+        {
+            visited.Add(node);
+            return node.NodeIndex == linkedIndex &&
+                (node.Attributes & Attributes.Directory) == 0;
+        });
+
+        CollectionAssert.AreEqual(root.Select(n => (n.NodeIndex, n.FullName)).ToArray(),
+            visited.Select(n => (n.NodeIndex, n.FullName)).ToArray());
+        CollectionAssert.AreEqual(root.Where(n => n.NodeIndex == linkedIndex).Select(n => n.FullName).ToArray(),
+            result.Select(n => n.FullName).ToArray());
+        CollectionAssert.AreEquivalent(new[] { @"C:\a.txt", @"C:\b.txt", @"C:\Other\c.txt" },
+            result.Select(n => n.FullName).ToArray());
+        Assert.AreEqual(3, visited.Count(n => n.NodeIndex == linkedIndex));
+        Assert.IsFalse(visited.Any(n => n.NodeIndex == 5));
+        foreach (var node in result)
+        {
+            Assert.AreSame(visited.Single(n => n.FullName == node.FullName), node);
+        }
+
+        var outsideOther = reader.GetNodes(@"C:\", n => n.NodeIndex == linkedIndex &&
+            !n.FullName.StartsWith(@"C:\Other\", StringComparison.OrdinalIgnoreCase));
+        CollectionAssert.AreEqual(result.Where(n => !n.FullName.StartsWith(@"C:\Other\", StringComparison.OrdinalIgnoreCase))
+            .Select(n => n.FullName).ToArray(), outsideOther.Select(n => n.FullName).ToArray());
+        CollectionAssert.AreEquivalent(new[] { @"C:\a.txt", @"C:\b.txt" },
+            outsideOther.Select(n => n.FullName).ToArray());
+
+        var subset = reader.GetNodes(@"C:\Other", n => n.NodeIndex == linkedIndex);
+        Assert.AreEqual(@"C:\Other\c.txt", subset.Single().FullName);
+        Assert.AreEqual(@"C:\b.txt", reader.GetNodes(@"C:\B.TXT", n => n.NodeIndex == linkedIndex).Single().FullName);
+        Assert.AreEqual(0, reader.GetNodes(@"C:\readme", static _ => true).Count);
+    }
+
+    [TestMethod]
+    public void NodePredicateValidatesArgumentsAndPropagatesExceptions()
+    {
+        using var reader = OpenImage(RetrieveMode.Minimal);
+        var nullRoot = Assert.ThrowsExactly<ArgumentNullException>(() => reader.GetNodes(null!, static _ => true));
+        Assert.AreEqual("rootPath", nullRoot.ParamName);
+        var nullPredicate = Assert.ThrowsExactly<ArgumentNullException>(() =>
+            reader.GetNodes(@"C:\", (Func<INode, bool>)null!));
+        Assert.AreEqual("predicate", nullPredicate.ParamName);
+
+        var failure = new InvalidOperationException("Predicate failure.");
+        var calls = 0;
+        var actual = Assert.ThrowsExactly<InvalidOperationException>(() => reader.GetNodes(@"C:\", _ =>
+        {
+            calls++;
+            throw failure;
+        }));
+        Assert.AreSame(failure, actual);
+        Assert.AreEqual(1, calls);
+        Assert.IsTrue(reader.GetNodes(@"C:\").Count > 0);
+    }
+
+    [TestMethod]
+    public void NodePredicateDoesNotBuildPathsUnlessRequested()
+    {
+        using var reader = OpenImage(RetrieveMode.Minimal);
+        // Inspect the existing lazy cache without adding a production diagnostic API.
+        var cacheField = typeof(Reader).GetField("_fullPathCache",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.IsNotNull(cacheField);
+        var cache = (string?[])cacheField.GetValue(reader)!;
+        var before = cache.Count(path => path is not null);
+        var result = reader.GetNodes(@"C:\", static n => n.NodeIndex >= 24);
+        Assert.IsTrue(result.Count > 0);
+        Assert.AreEqual(before, cache.Count(path => path is not null));
+
+        var target = reader.GetNodes(@"C:\resident.txt", static n => n.FullName == @"C:\resident.txt").Single();
+        Assert.AreEqual(@"C:\resident.txt", cache[target.NodeIndex]);
+        Assert.IsTrue(cache.Count(path => path is not null) > before);
     }
 
     [TestMethod]

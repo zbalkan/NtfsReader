@@ -65,7 +65,17 @@ var images = reader.GetNodes(@"C:\Data", (name, attributes, size) =>
     name?.EndsWith(".png", StringComparison.OrdinalIgnoreCase) == true);
 ```
 
-The predicate receives the entry name, attributes and size in bytes. Root selection precedes filtering; rejecting a directory does not prune its descendants. This does not reduce initial MFT scan I/O. Use LINQ on the existing overload when filtering requires other node properties.
+The metadata predicate receives the entry name, attributes and size in bytes. Use this overload when those fields are sufficient: wrappers are created only for matching paths.
+
+Use the node predicate overload when filtering needs other metadata, such as the MFT record number or full path:
+
+```csharp
+var nodes = reader.GetNodes(@"C:\Data", node =>
+    node.NodeIndex >= 24 &&
+    !node.FullName.StartsWith(@"C:\Data\Cache\", StringComparison.OrdinalIgnoreCase));
+```
+
+All three overloads preserve traversal order and distinct hard-link paths. The node predicate is called once per path; it creates a wrapper per entry but does not store rejected entries in an intermediate list. Full paths are computed lazily when accessed. It is equivalent to unfiltered enumeration followed by `Where(predicate).ToList()` for the same predicate. Filtering happens after scanning the MFT and does not reduce scan I/O or retained scan state. Rejecting a directory does not prune descendants; exclude the full path prefix explicitly. Use the single-argument overload when no filtering is required.
 
 ### Metadata
 
