@@ -30,6 +30,19 @@ foreach (INode node in reader.GetNodes(@"C:\Data"))
 
 Construction scans the volume and closes the volume handle. Subsequent queries use the metadata retained in memory. `GetNodes` enumerates descendants of a drive root or directory; wildcards are not supported and the volume root is excluded.
 
+### Filtered queries
+
+Use the metadata predicate overload to select entries within a root without creating wrappers for rejected records:
+
+```csharp
+var images = reader.GetNodes(@"C:\Data", (name, attributes, size) =>
+    (attributes & Attributes.Directory) == 0 &&
+    size > 0 &&
+    name?.EndsWith(".png", StringComparison.OrdinalIgnoreCase) == true);
+```
+
+The predicate receives the entry name, attributes and size in bytes. Root selection precedes filtering; rejecting a directory does not prune its descendants. This does not reduce initial MFT scan I/O. Use LINQ on the existing overload when filtering requires other node properties.
+
 ### Metadata
 
 | `RetrieveMode` | Information |
@@ -75,7 +88,7 @@ foreach (var issue in reader.Skipped)
 
 Check `IsComplete` for detected omissions; it does not guarantee snapshot consistency. I/O and fundamental MFT failures remain fatal. The explicit error-policy constructors also accept a `CancellationToken`.
 
-Use `GetNodes` and `MftBitmap` rather than their obsolete aliases (`GetNodesParallel` and `VolumeBitmap`).
+`GetNodesParallel` has been removed; use `GetNodes` instead. Use `MftBitmap` rather than the obsolete `VolumeBitmap` alias.
 
 ## Build and test
 

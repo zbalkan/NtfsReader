@@ -147,6 +147,43 @@ public sealed class NtfsImageTests
     }
 
     [TestMethod]
+    [DataRow(RetrieveMode.Minimal)]
+    [DataRow(RetrieveMode.All)]
+    public void FilterPreservesSubtreeOrderAndDistinctHardlinkPaths(RetrieveMode mode)
+    {
+        var baseline = Environment.GetEnvironmentVariable("NTFSREADER_TEST_IMAGE");
+        if (string.IsNullOrWhiteSpace(baseline))
+        {
+            Assert.Inconclusive("Set NTFSREADER_TEST_IMAGE to a generated fixture.");
+        }
+        Assert.IsNotNull(baseline);
+        var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(baseline))!, "links", "volume.ntfs");
+        using var reader = new Reader(new ImageVolumeReader(path), "C:", mode);
+        var root = reader.GetNodes(@"C:\");
+        CollectionAssert.AreEqual(root.Select(n => n.FullName).ToArray(),
+            reader.GetNodes(@"C:\", static (_, _, _) => true).Select(n => n.FullName).ToArray());
+        var expected = root.Where(n => n.Name is "b.txt" or "c.txt").Select(n => n.FullName).ToArray();
+        Assert.AreEqual(2, expected.Length);
+        CollectionAssert.AreEqual(expected, reader.GetNodes(@"C:\", static (name, _, _) => name is "b.txt" or "c.txt").Select(n => n.FullName).ToArray());
+        Assert.AreEqual(@"C:\Other\c.txt", reader.GetNodes(@"C:\Other", static (name, _, size) => size == 9 && name == "c.txt").Single().FullName);
+        Assert.AreEqual(0, reader.GetNodes(@"C:\", static (_, _, _) => false).Count);
+        Assert.AreEqual(0, reader.GetNodes(@"C:\missing", static (_, _, _) => true).Count);
+        Assert.AreEqual(0, reader.GetNodes(@"C:\readme", static (_, _, _) => true).Count);
+        var calls = 0;
+        var files = reader.GetNodes(@"C:\", (_, attributes, _) =>
+        {
+            calls++;
+            return (attributes & Attributes.Directory) == 0;
+        });
+        Assert.AreEqual(root.Count, calls);
+        CollectionAssert.AreEqual(root.Where(n => (n.Attributes & Attributes.Directory) == 0)
+            .Select(n => n.FullName).ToArray(), files.Select(n => n.FullName).ToArray());
+        Assert.IsTrue(files.Any(n => n.FullName == @"C:\Other\c.txt"));
+        Assert.ThrowsExactly<ArgumentNullException>(() => reader.GetNodes(null!, static (_, _, _) => true));
+        Assert.ThrowsExactly<ArgumentNullException>(() => reader.GetNodes(@"C:\", null!));
+    }
+
+    [TestMethod]
     public void CleanTolerantScanMatchesStrictScan()
     {
         using var strict = OpenImage(RetrieveMode.All);

@@ -301,12 +301,42 @@ namespace System.IO.Filesystem.Ntfs
         }
 
         /// <summary>
-        /// Gets all nodes under the specified root path. This compatibility API now preserves the
-        /// deterministic traversal order and avoids parallel scheduling overhead for lightweight wrappers.
+        /// Enumerates the indexed subtree and returns only matching paths.
+        /// The predicate does not prune descendant traversal. It is evaluated before node wrappers are created.
         /// </summary>
-        /// <param name="rootPath">The root path must contain the drive and may include subdirectories. Wildcards are not supported.</param>
-        [Obsolete("GetNodesParallel no longer provides a performance benefit. Use GetNodes instead.")]
-        public List<INode> GetNodesParallel(string rootPath) => GetNodes(rootPath);
+        /// <param name="rootPath">The root path that limits the search, as in <see cref="GetNodes(string)"/>.</param>
+        /// <param name="predicate">A predicate over the entry name, file attributes and size in bytes.</param>
+        /// <returns>Matching nodes in deterministic traversal order, including distinct hard-link paths.</returns>
+        public List<INode> GetNodes(string rootPath, Func<string?, Attributes, ulong, bool> predicate)
+        {
+            ArgumentNullException.ThrowIfNull(rootPath);
+            ArgumentNullException.ThrowIfNull(predicate);
+            var stopwatch = Stopwatch.StartNew();
+            var nodes = new List<INode>();
+            if (TryResolveRootPath(rootPath, out var rootEntry))
+            {
+                foreach (var entry in EnumerateSubtree(rootEntry))
+                {
+                    if (entry.NodeIndex == ROOT_DIRECTORY || entry.NameIndex == 0)
+                    {
+                        continue;
+                    }
+                    ref readonly var node = ref _nodes[entry.NodeIndex];
+                    if (predicate(GetNameFromIndex(entry.NameIndex), node.Attributes, node.Size))
+                    {
+                        nodes.Add(new NodeWrapper(this, entry));
+                    }
+                }
+            }
+
+            stopwatch.Stop();
+            Trace.WriteLine(string.Format(
+                "{0} node{1} have been retrieved in {2} ms",
+                nodes.Count,
+                nodes.Count > 1 ? "s" : string.Empty,
+                (float)stopwatch.ElapsedTicks / TimeSpan.TicksPerMillisecond));
+            return nodes;
+        }
 
         #region IDisposable Members
 
